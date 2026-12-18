@@ -8,15 +8,23 @@ final class TunnelManager: ObservableObject {
     @Published private(set) var proxies = ProxiesSnapshot()
     @Published private(set) var traffic = TrafficSnapshot()
     @Published var lastError: String?
+    @Published private(set) var connectedSince: Date?
+    @Published private(set) var activeProfileName: String?
 
     var isConnected: Bool { status == .connected }
 
     private var manager: NETunnelProviderManager?
+    private var controllerPort = 0
+    private var controllerSecret = ""
     private var pollTask: Task<Void, Never>?
 
     private static let tunnelBundleID = "me.zzuu.zzuu-proxy.tunnel"
 
     init() {
+        if let raw = UserDefaults.standard.string(forKey: "proxyMode"),
+           let saved = ProxyMode(rawValue: raw) {
+            mode = saved
+        }
         NotificationCenter.default.addObserver(
             forName: .NEVPNStatusDidChange, object: nil, queue: .main
         ) { [weak self] note in
@@ -28,16 +36,17 @@ final class TunnelManager: ObservableObject {
 
     // MARK: - 启停
 
-    func start(subscription: Subscription) async {
+    func start(subscription: Subscription, settings: AppSettings) async {
         lastError = nil
         do {
             let manager = try await ensureManager()
             let port = Int.random(in: 20000..<40000)
             let secret = UUID().uuidString
-            let logLevel = UserDefaults.standard.string(forKey: "logLevel") ?? "info"
+            controllerPort = port
+            controllerSecret = secret
             let config = ConfigOverride.apply(
                 to: subscription.configYAML,
-                options: .init(controllerPort: port, secret: secret, mode: mode, logLevel: logLevel))
+                options: .init(controllerPort: port, secret: secret, mode: mode, settings: settings))
 
             let proto = NETunnelProviderProtocol()
             proto.providerBundleIdentifier = Self.tunnelBundleID
@@ -47,17 +56,19 @@ final class TunnelManager: ObservableObject {
                 "controllerPort": port,
                 "secret": secret,
                 "profileName": subscription.name,
-                "hideVPNIcon": UserDefaults.standard.bool(forKey: "hideVPNIcon"),
+                "hideVPNIcon": settings.hideVPNIcon,
+                "allowLan": settings.lanEnabled,
             ]
             proto.includeAllNetworks = false
             proto.excludeLocalNetworks = true
             proto.enforceRoutes = false
             manager.protocolConfiguration = proto
-            manager.localizedDescription = "zzuu-proxy"
+            manager.localizedDescription = subscription.name
             manager.isEnabled = true
             try await manager.saveToPreferences()
             try await manager.loadFromPreferences()
             self.manager = manager
+            activeProfileName = subscription.name
             try manager.connection.startVPNTunnel()
         } catch {
             lastError = "启动失败：\(error.localizedDescription)"
@@ -66,6 +77,22 @@ final class TunnelManager: ObservableObject {
 
     func stop() {
         manager?.connection.stopVPNTunnel()
+    }
+
+    /// 连接中切换配置：经 provider 消息让扩展 reload 内核，不断隧道。
+    /// 返回 false 表示热切换失败，调用方应提示需重连。
+    func reload(subscription: Subscription, settings: AppSettings) async -> Bool {
+        guard isConnected else { return false }
+        let config = ConfigOverride.apply(
+            to: subscription.configYAML,
+            options: .init(controllerPort: controllerPort, secret: controllerSecret, mode: mode, settings: settings))
+        guard let root = await commandJSON(["cmd": "reload", "configYAML": config]),
+              root["ok"] as? Bool == true else {
+            return false
+        }
+        activeProfileName = subscription.name
+        await refreshProxies()
+        return true
     }
 
     private func ensureManager() async throws -> NETunnelProviderManager {
@@ -95,12 +122,14 @@ final class TunnelManager: ObservableObject {
     private func handleStatus(_ newStatus: NEVPNStatus) {
         status = newStatus
         if newStatus == .connected {
+            if connectedSince == nil { connectedSince = Date() }
             startPolling()
         } else {
             pollTask?.cancel()
             pollTask = nil
             if newStatus == .disconnected || newStatus == .invalid {
                 traffic = TrafficSnapshot()
+                connectedSince = nil
                 if let connection = manager?.connection {
                     connection.fetchLastDisconnectError { [weak self] error in
                         guard let error else { return }
@@ -184,13 +213,27 @@ final class TunnelManager: ObservableObject {
 
     func setMode(_ newMode: ProxyMode) async {
         mode = newMode
+        UserDefaults.standard.set(newMode.rawValue, forKey: "proxyMode")
         guard isConnected else { return }
         _ = await sendCommand(["cmd": "setMode", "mode": newMode.rawValue])
     }
 
-    func testDelay(node: String) async -> Int? {
-        guard let root = await commandJSON(
-            ["cmd": "urltest", "name": node, "url": "https://www.gstatic.com/generate_204"]),
+    func testDelay(node: String, settings: AppSettings) async -> Int? {
+        // 内核 urltest 无超时参数，App 侧竞速实现超时
+        let command: [String: Any] = ["cmd": "urltest", "name": node,
+                                      "url": settings.delayTestURL,
+                                      "timeout": settings.delayTimeoutSeconds * 1000]
+        let root: [String: Any]? = await withTaskGroup(of: [String: Any]?.self) { group in
+            group.addTask { await self.commandJSON(command) }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(max(1, settings.delayTimeoutSeconds)) * 1_000_000_000)
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+        guard let root,
               let delay = (root["delay"] as? NSNumber)?.intValue, delay > 0 else {
             proxies.nodes[node]?.delay = 0
             return nil

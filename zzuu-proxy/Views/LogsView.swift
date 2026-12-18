@@ -7,8 +7,7 @@ struct LogsView: View {
     @State private var loading = false
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
+        ScrollView {
                 VStack(spacing: 16) {
                     EditorialHeader(section: "LOGS", title: "日志",
                                     subtitle: tunnel.isConnected ? nil : "未连接，连接后可查看内核日志")
@@ -42,9 +41,8 @@ struct LogsView: View {
                 .padding(.bottom, 96)
             }
             .pageBackground()
-            .navigationBarHidden(true)
+            .navigationBarTitleDisplayMode(.inline)
             .task { await reload() }
-        }
     }
 
     private func reload() async {

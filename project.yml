@@ -8,7 +8,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.9"
-    MARKETING_VERSION: "1.0"
+    MARKETING_VERSION: "1.0.0"
     CURRENT_PROJECT_VERSION: "1"
     TARGETED_DEVICE_FAMILY: "1,2"
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
@@ -25,6 +25,8 @@ targets:
       - path: Shared
     dependencies:
       - target: PacketTunnel
+        embed: true
+      - target: ZzuuProxyWidget
         embed: true
     info:
       path: zzuu-proxy/Info.plist
@@ -82,12 +84,37 @@ targets:
         CODE_SIGN_ENTITLEMENTS: PacketTunnel/PacketTunnel.entitlements
         APPLICATION_EXTENSION_API_ONLY: "YES"
 
+  ZzuuProxyWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ZzuuProxyWidget
+        excludes:
+          - Info.plist
+          - "*.entitlements"
+    info:
+      path: ZzuuProxyWidget/Info.plist
+      properties:
+        CFBundleDisplayName: zzuu-proxy
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: me.zzuu.zzuu-proxy.widget
+        PRODUCT_NAME: ZzuuProxyWidget
+        CODE_SIGN_STYLE: Automatic
+        GENERATE_INFOPLIST_FILE: NO
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
+        CODE_SIGN_ENTITLEMENTS: ZzuuProxyWidget/ZzuuProxyWidget.entitlements
+        APPLICATION_EXTENSION_API_ONLY: "YES"
+
 schemes:
   zzuu-proxy:
     build:
       targets:
         zzuu-proxy: all
         PacketTunnel: all
+        ZzuuProxyWidget: all
     run:
       config: Debug
     archive:

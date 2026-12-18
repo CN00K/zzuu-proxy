@@ -1,10 +1,31 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
+/// 节点页（定版）：顶部小配置卡横滑（只名称+类型+生效标记），
+/// 添加区（链接/扫码/手动节点/文件），分组 chips 紧贴，节点列表占满。
 struct NodesView: View {
+    @EnvironmentObject private var store: SubscriptionStore
     @EnvironmentObject private var tunnel: TunnelManager
+    @EnvironmentObject private var settingsStore: SettingsStore
     @Environment(\.colorScheme) private var scheme
-    @State private var testingAll = false
+
+    @State private var showAdd = false
+    @State private var addTab = 0
+    @State private var linkText = ""
+    @State private var manualText = ""
+    @State private var busy = false
+    @State private var errorText: String?
+    @State private var showScanner = false
+    @State private var showFileImporter = false
     @State private var selectedGroupName: String?
+    @State private var testingAll = false
+    @State private var renameTarget: Subscription?
+    @State private var renameText = ""
+    @State private var editLinkTarget: Subscription?
+    @State private var editLinkText = ""
+    @State private var detailTarget: Subscription?
+    @State private var renameNodeTarget: ManualNode?
+    @State private var renameNodeText = ""
 
     private var currentGroup: ProxyGroup? {
         if let name = selectedGroupName,
@@ -17,48 +38,248 @@ struct NodesView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 16) {
-                    EditorialHeader(section: "NODES", number: "02", title: "节点",
-                                    subtitle: tunnel.isConnected ? nil : "连接后这里显示代理组和节点")
-                    if !tunnel.isConnected {
-                        emptyCard(icon: "globe", text: "未连接")
-                    } else if tunnel.proxies.groups.isEmpty {
-                        PaperCard {
-                            HStack(spacing: 12) {
-                                ProgressView()
-                                Text("加载节点…").foregroundStyle(.secondary)
-                            }
-                        }
-                    } else {
-                        groupChips
-                        if let group = currentGroup {
-                            groupHeader(group)
-                            nodeList(group)
-                        }
-                    }
+            VStack(spacing: 10) {
+                EditorialHeader(section: "NODES", number: "02", title: "节点")
+                    .padding(.horizontal, 20)
+                configCards
+                if showAdd { addArea.padding(.horizontal, 20) }
+                if let errorText {
+                    Text(errorText).font(.footnote).foregroundStyle(.red)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 20)
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 12)
-                .padding(.bottom, 96)
+                if store.isManualSelected {
+                    manualNodeList
+                } else {
+                    groupChips.padding(.horizontal, 20)
+                    nodeArea
+                }
             }
+            .padding(.top, 12)
+            .padding(.bottom, 84)
             .pageBackground()
             .navigationBarHidden(true)
-            .refreshable { await tunnel.refreshProxies() }
+            .sheet(isPresented: $showScanner) {
+                QRScannerView { code in
+                    showScanner = false
+                    handleScanned(code)
+                }
+            }
+            .fileImporter(isPresented: $showFileImporter,
+                          allowedContentTypes: [.yamlConfig, .text, .data]) { result in
+                Task { await importFile(result) }
+            }
+            .alert("重命名配置", isPresented: Binding(
+                get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } })) {
+                TextField("名称", text: $renameText)
+                Button("保存") {
+                    if let target = renameTarget { store.rename(id: target.id, to: renameText) }
+                    renameTarget = nil
+                }
+                Button("取消", role: .cancel) { renameTarget = nil }
+            }
+            .alert("编辑订阅链接", isPresented: Binding(
+                get: { editLinkTarget != nil }, set: { if !$0 { editLinkTarget = nil } })) {
+                TextField("链接", text: $editLinkText)
+                Button("保存并更新") {
+                    if let target = editLinkTarget {
+                        Task { await editLink(target) }
+                    }
+                    editLinkTarget = nil
+                }
+                Button("取消", role: .cancel) { editLinkTarget = nil }
+            }
+            .alert("重命名节点", isPresented: Binding(
+                get: { renameNodeTarget != nil }, set: { if !$0 { renameNodeTarget = nil } })) {
+                TextField("名称", text: $renameNodeText)
+                Button("保存") {
+                    if let target = renameNodeTarget {
+                        do { try store.renameManualNode(target, to: renameNodeText) }
+                        catch { errorText = error.localizedDescription }
+                        Task { await hotSwitchIfConnected() }
+                    }
+                    renameNodeTarget = nil
+                }
+                Button("取消", role: .cancel) { renameNodeTarget = nil }
+            }
+            .sheet(item: $detailTarget) { profile in
+                ProfileDetailSheet(profile: profile)
+                    .presentationDetents([.medium])
+            }
         }
     }
 
-    private func emptyCard(icon: String, text: String) -> some View {
-        PaperCard {
-            VStack(spacing: 10) {
-                Image(systemName: icon)
-                    .font(.system(size: 28, weight: .light))
-                    .foregroundStyle(.secondary)
-                Text(text).font(.headline)
-                    .foregroundStyle(Theme.foreground(scheme))
+    // MARK: - 小配置卡横滑
+
+    private var configCards: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                ForEach(store.subscriptions) { profile in
+                    configCard(profile)
+                }
+                manualCard
+                addCard
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 24)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 2)
+        }
+    }
+
+    private func cardLabel(typeText: String, name: String, active: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 5) {
+                if active {
+                    Circle().fill(Theme.accentRed).frame(width: 6, height: 6)
+                }
+                Text(typeText)
+                    .font(.caption2.monospaced())
+                    .tracking(1)
+                    .foregroundStyle(active ? Theme.paper.opacity(0.65) : Color.secondary)
+            }
+            Text(name)
+                .font(.headline)
+                .lineLimit(1)
+                .foregroundStyle(active ? Theme.paper : Theme.foreground(scheme))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(minWidth: 104, alignment: .leading)
+        .background(active ? Theme.ink : Theme.card(scheme),
+                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .stroke(Theme.hairline(scheme), lineWidth: 0.8))
+    }
+
+    private func configCard(_ profile: Subscription) -> some View {
+        Button {
+            Task { await switchProfile(profile) }
+        } label: {
+            cardLabel(typeText: profile.kind == .file ? "FILE / 文件" : "SUBSCRIPTION / 订阅",
+                      name: profile.name, active: store.selectedID == profile.id)
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button { detailTarget = profile } label: {
+                Label("详情", systemImage: "info.circle")
+            }
+            if profile.urlString != nil {
+                Button { Task { await refresh(profile) } } label: {
+                    Label("刷新", systemImage: "arrow.clockwise")
+                }
+                Button {
+                    editLinkText = profile.urlString ?? ""
+                    editLinkTarget = profile
+                } label: { Label("编辑链接", systemImage: "link") }
+                Menu {
+                    autoUpdateButton(profile, title: "跟随全局", hours: nil)
+                    autoUpdateButton(profile, title: "关闭", hours: 0)
+                    autoUpdateButton(profile, title: "每 6 小时", hours: 6)
+                    autoUpdateButton(profile, title: "每 12 小时", hours: 12)
+                    autoUpdateButton(profile, title: "每天", hours: 24)
+                } label: { Label("自动更新", systemImage: "clock.arrow.circlepath") }
+            }
+            Button {
+                renameText = profile.name
+                renameTarget = profile
+            } label: { Label("重命名", systemImage: "pencil") }
+            Button(role: .destructive) {
+                store.delete(profile)
+            } label: { Label("删除", systemImage: "trash") }
+        }
+    }
+
+    private func autoUpdateButton(_ profile: Subscription, title: String, hours: Int?) -> some View {
+        Button {
+            store.setAutoUpdate(id: profile.id, hours: hours)
+        } label: {
+            if profile.autoUpdateHours == hours {
+                Label(title, systemImage: "checkmark")
+            } else {
+                Text(title)
+            }
+        }
+    }
+
+    private var manualCard: some View {
+        Button {
+            Task { await switchProfile(store.manualProfile) }
+        } label: {
+            cardLabel(typeText: "MANUAL / 手动", name: "手动节点", active: store.isManualSelected)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var addCard: some View {
+        Button {
+            withAnimation { showAdd.toggle() }
+        } label: {
+            VStack(spacing: 2) {
+                Image(systemName: "plus").font(.headline)
+                Text("添加").font(.subheadline.weight(.medium))
+            }
+            .foregroundStyle(Theme.foreground(scheme))
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
+            .frame(minHeight: 58)
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                .foregroundStyle(Color.secondary.opacity(0.6)))
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - 添加区
+
+    private var addArea: some View {
+        PaperCard(radius: 18) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    Button("订阅链接") { addTab = 0 }
+                        .buttonStyle(PaperCapsuleButtonStyle(primary: addTab == 0, large: false))
+                    Button("手动节点") { addTab = 1 }
+                        .buttonStyle(PaperCapsuleButtonStyle(primary: addTab == 1, large: false))
+                    Spacer()
+                    Button { showScanner = true } label: {
+                        Label("扫码", systemImage: "qrcode.viewfinder")
+                    }
+                    .buttonStyle(PaperCapsuleButtonStyle(primary: false, large: false))
+                    Button { showFileImporter = true } label: {
+                        Label("文件", systemImage: "folder")
+                    }
+                    .buttonStyle(PaperCapsuleButtonStyle(primary: false, large: false))
+                }
+                if addTab == 0 {
+                    HStack(spacing: 8) {
+                        TextField("粘贴 Clash 订阅链接", text: $linkText)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                            .font(.subheadline.monospaced())
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 42)
+                            .background(Theme.grouped(scheme),
+                                        in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                        Button("添加") { Task { await importLink() } }
+                            .buttonStyle(PaperCapsuleButtonStyle(primary: true, large: false))
+                            .disabled(busy || linkText.isEmpty)
+                    }
+                } else {
+                    HStack(spacing: 8) {
+                        TextField("粘贴 ss/vmess/vless/trojan/hy2/tuic 链接", text: $manualText)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .font(.subheadline.monospaced())
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 42)
+                            .background(Theme.grouped(scheme),
+                                        in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                        Button("添加") { addManual() }
+                            .buttonStyle(PaperCapsuleButtonStyle(primary: true, large: false))
+                            .disabled(manualText.isEmpty)
+                    }
+                }
+                if busy { ProgressView() }
+            }
         }
     }
 
@@ -68,6 +289,10 @@ struct NodesView: View {
         HStack(spacing: 8) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
+                    if tunnel.proxies.groups.isEmpty {
+                        Text(tunnel.isConnected ? "加载分组…" : "连接后显示代理组")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
                     ForEach(tunnel.proxies.groups) { group in
                         Button(group.name) { selectedGroupName = group.name }
                             .buttonStyle(PaperCapsuleButtonStyle(
@@ -78,123 +303,257 @@ struct NodesView: View {
                 .padding(.vertical, 2)
             }
             Button {
-                Task { await testAll() }
+                Task {
+                    testingAll = true
+                    await testAllDelays(tunnel: tunnel, settings: settingsStore.settings)
+                    testingAll = false
+                }
             } label: {
-                if testingAll {
-                    ProgressView()
-                } else {
-                    Label("测速", systemImage: "gauge.with.needle")
-                }
+                if testingAll { ProgressView() } else { Label("全部测速", systemImage: "bolt") }
             }
-            .buttonStyle(PaperCapsuleButtonStyle(primary: false, large: false))
-            .disabled(testingAll)
+            .buttonStyle(PaperCapsuleButtonStyle(primary: true, large: false))
+            .disabled(testingAll || !tunnel.isConnected)
         }
     }
 
-    private func groupHeader(_ group: ProxyGroup) -> some View {
-        HStack(alignment: .firstTextBaseline) {
-            MonoLabel(text: group.name)
-            Spacer()
-            Text(group.type.uppercased())
-                .font(.caption2.monospaced())
-                .tracking(1)
+    // MARK: - 节点列表
+
+    private var nodeArea: some View {
+        Group {
+            if !tunnel.isConnected {
+                emptyState("未连接，点首页连接后这里出节点")
+            } else if let group = currentGroup {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(group.members, id: \.self) { member in
+                            NodeRow(name: member,
+                                    type: tunnel.proxies.nodes[member]?.type,
+                                    delay: tunnel.proxies.nodes[member]?.delay,
+                                    selected: group.now == member) {
+                                guard group.isSelectable else { return }
+                                Task { await tunnel.select(group: group.name, node: member) }
+                            }
+                            Rectangle().fill(Theme.hairline(scheme))
+                                .frame(height: 0.8).padding(.leading, 54)
+                        }
+                    }
+                    .background(Theme.card(scheme),
+                                in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .stroke(Theme.hairline(scheme), lineWidth: 0.8))
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 8)
+                }
+                .refreshable { await tunnel.refreshProxies() }
+            } else {
+                emptyState("加载节点…")
+            }
+        }
+        .frame(maxHeight: .infinity)
+    }
+
+    private var manualNodeList: some View {
+        VStack(spacing: 10) {
+            HStack {
+                MonoLabel(text: "Manual / 手动节点 \(store.manualNodes.count)")
+                Spacer()
+                Button {
+                    Task {
+                        testingAll = true
+                        await testAllDelays(tunnel: tunnel, settings: settingsStore.settings,
+                                            names: store.manualNodes.map(\.name))
+                        testingAll = false
+                    }
+                } label: {
+                    if testingAll { ProgressView() } else { Label("全部测速", systemImage: "bolt") }
+                }
+                .buttonStyle(PaperCapsuleButtonStyle(primary: true, large: false))
+                .disabled(testingAll || !tunnel.isConnected || store.manualNodes.isEmpty)
+            }
+            .padding(.horizontal, 20)
+
+            if store.manualNodes.isEmpty {
+                emptyState("还没有手动节点，点上面「添加」粘贴分享链接")
+            } else {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(store.manualNodes) { node in
+                            NodeRow(name: node.name,
+                                    type: tunnel.proxies.nodes[node.name]?.type,
+                                    delay: tunnel.proxies.nodes[node.name]?.delay,
+                                    selected: tunnel.proxies.groups
+                                        .first(where: { $0.name == ManualConfig.groupName })?.now == node.name) {
+                                Task {
+                                    await tunnel.select(group: ManualConfig.groupName, node: node.name)
+                                }
+                            }
+                            .contextMenu {
+                                Button {
+                                    renameNodeText = node.name
+                                    renameNodeTarget = node
+                                } label: { Label("重命名", systemImage: "pencil") }
+                                Button(role: .destructive) {
+                                    store.deleteManualNode(node)
+                                    Task { await hotSwitchIfConnected() }
+                                } label: { Label("删除", systemImage: "trash") }
+                            }
+                            Rectangle().fill(Theme.hairline(scheme))
+                                .frame(height: 0.8).padding(.leading, 54)
+                        }
+                    }
+                    .background(Theme.card(scheme),
+                                in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .stroke(Theme.hairline(scheme), lineWidth: 0.8))
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 8)
+                }
+            }
+        }
+        .frame(maxHeight: .infinity)
+    }
+
+    private func emptyState(_ text: String) -> some View {
+        VStack(spacing: 10) {
+            Image(systemName: "globe")
+                .font(.system(size: 28, weight: .light))
                 .foregroundStyle(.secondary)
+            Text(text).font(.subheadline).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - 动作
+
+    private func switchProfile(_ profile: Subscription) async {
+        store.selectedID = profile.id
+        selectedGroupName = nil
+        await hotSwitchIfConnected()
+    }
+
+    private func hotSwitchIfConnected() async {
+        guard tunnel.isConnected, let profile = store.selected else { return }
+        let ok = await tunnel.reload(subscription: profile, settings: settingsStore.settings)
+        errorText = ok ? nil : "热切换失败，断开重连后新配置生效"
+    }
+
+    private func importLink() async {
+        busy = true
+        errorText = nil
+        defer { busy = false }
+        do {
+            try await store.importFromURL(linkText)
+            linkText = ""
+            showAdd = false
+            await hotSwitchIfConnected()
+        } catch {
+            errorText = error.localizedDescription
         }
     }
 
-    // MARK: - 节点白卡行
-
-    private func nodeList(_ group: ProxyGroup) -> some View {
-        VStack(spacing: 0) {
-            ForEach(Array(group.members.enumerated()), id: \.offset) { index, member in
-                if index > 0 {
-                    Rectangle().fill(Theme.hairline(scheme))
-                        .frame(height: 0.8)
-                        .padding(.leading, 60)
-                }
-                nodeRow(group: group, member: member)
-            }
+    private func addManual() {
+        errorText = nil
+        do {
+            try store.addManualNode(link: manualText)
+            manualText = ""
+            showAdd = false
+            Task { await hotSwitchIfConnected() }
+        } catch {
+            errorText = error.localizedDescription
         }
-        .background(Theme.card(scheme),
-                    in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(Theme.hairline(scheme), lineWidth: 0.8))
-        .shadow(color: .black.opacity(scheme == .dark ? 0 : 0.04), radius: 8, y: 2)
     }
 
-    private func nodeRow(group: ProxyGroup, member: String) -> some View {
-        let node = tunnel.proxies.nodes[member]
-        let selected = group.now == member
-        return Button {
-            guard group.isSelectable else { return }
-            Task { await tunnel.select(group: group.name, node: member) }
-        } label: {
-            HStack(spacing: 12) {
-                ZStack {
-                    Circle().fill(Theme.grouped(scheme))
-                    Text(String(member.prefix(1)))
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Theme.foreground(scheme))
-                }
-                .frame(width: 36, height: 36)
+    private func handleScanned(_ code: String) {
+        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("http") {
+            linkText = trimmed
+            addTab = 0
+            Task { await importLink() }
+        } else {
+            manualText = trimmed
+            addTab = 1
+            addManual()
+        }
+    }
 
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(member)
-                        .foregroundStyle(Theme.foreground(scheme))
-                        .lineLimit(1)
-                    if let node {
-                        Text(node.type.uppercased())
-                            .font(.caption2.monospaced())
-                            .tracking(1)
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Theme.secondaryFill(scheme), in: Capsule())
+    private func refresh(_ profile: Subscription) async {
+        errorText = nil
+        do {
+            try await store.refresh(profile)
+            if store.selectedID == profile.id { await hotSwitchIfConnected() }
+        } catch {
+            errorText = "刷新失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func editLink(_ profile: Subscription) async {
+        errorText = nil
+        do {
+            try await store.editLink(profile, newURL: editLinkText)
+            await hotSwitchIfConnected()
+        } catch {
+            errorText = "编辑链接失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func importFile(_ result: Result<URL, Error>) async {
+        errorText = nil
+        do {
+            let url = try result.get()
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            let yaml = try String(contentsOf: url, encoding: .utf8)
+            try store.importFromFile(name: url.deletingPathExtension().lastPathComponent, yaml: yaml)
+            showAdd = false
+            await hotSwitchIfConnected()
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+}
+
+/// 配置详情（长按卡片）：流量/到期在这里看
+struct ProfileDetailSheet: View {
+    let profile: Subscription
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            EditorialHeader(section: "PROFILE", title: profile.name)
+            PaperCard {
+                VStack(alignment: .leading, spacing: 10) {
+                    detailRow("类型", profile.kind == .file ? "本地文件" : "订阅")
+                    if profile.total > 0 {
+                        detailRow("剩余流量", "\(Format.bytes(profile.remainingBytes)) / \(Format.bytes(profile.total))")
+                    }
+                    detailRow("已用流量", Format.bytes(profile.usedBytes))
+                    if let expire = profile.expireDate {
+                        detailRow("到期", Format.date(expire))
+                    }
+                    detailRow("更新时间", Format.date(profile.updatedAt))
+                    if let url = profile.urlString {
+                        detailRow("链接", url)
                     }
                 }
-                Spacer()
-                if let delay = node?.delay {
-                    Text(delay > 0 ? "\(delay) ms" : "超时")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(delayColor(delay))
-                }
-                if selected {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(Theme.foreground(scheme))
-                }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .contentShape(Rectangle())
+            Spacer()
         }
-        .buttonStyle(.plain)
+        .padding(20)
+        .pageBackground()
     }
 
-    private func delayColor(_ delay: Int) -> Color {
-        if delay <= 0 { return .red }
-        if delay < 200 { return .green }
-        if delay < 500 { return .orange }
-        return .red
-    }
-
-    private func testAll() async {
-        testingAll = true
-        defer { testingAll = false }
-        let names = Array(tunnel.proxies.nodes.keys)
-        await withTaskGroup(of: Void.self) { group in
-            var iterator = names.makeIterator()
-            // 并发上限 8，避免扩展被测速请求打满
-            for _ in 0..<8 {
-                guard let name = iterator.next() else { break }
-                group.addTask { _ = await tunnel.testDelay(node: name) }
-            }
-            for await _ in group {
-                if let name = iterator.next() {
-                    group.addTask { _ = await tunnel.testDelay(node: name) }
-                }
-            }
+    private func detailRow(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(label).foregroundStyle(.secondary)
+            Spacer()
+            Text(value)
+                .font(.subheadline.monospacedDigit())
+                .foregroundStyle(Theme.foreground(scheme))
+                .multilineTextAlignment(.trailing)
         }
-        await tunnel.refreshProxies()
     }
+}
+
+extension UTType {
+    static var yamlConfig: UTType { UTType(filenameExtension: "yaml") ?? .text }
 }

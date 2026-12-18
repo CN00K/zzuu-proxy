@@ -17,6 +17,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         guard let yaml = configuration?["configYAML"] as? String, !yaml.isEmpty else {
             throw ExtensionCore.CoreError.noConfiguration
         }
+        core.hideVPNIcon = configuration?["hideVPNIcon"] as? Bool ?? false
+        core.allowLan = configuration?["allowLan"] as? Bool ?? false
         try core.start(yaml: yaml)
         Self.log.info("tunnel started core=\(ClashVersion(), privacy: .public)")
     }
@@ -57,6 +59,8 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
     }
 
     weak var provider: PacketTunnelProvider?
+    var hideVPNIcon = false
+    var allowLan = false
     private(set) var service: ClashBoxService?
     private var bridge: PacketFlowBridge?
     private var pathMonitor: NWPathMonitor?
@@ -102,7 +106,7 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
         var runtimeError: NSError?
         ClashReloadSetupOptions(runtimeOptions, &runtimeError)
 
-        ClashSetAllowLanPermitted(false)
+        ClashSetAllowLanPermitted(allowLan)
         ClashSetLogBatchWriter(logBatchWriter)
 
         guard let service = ClashNewService(self, &error) else {
@@ -174,6 +178,19 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
             guard let name = request["name"] as? String else { return jsonError("missing name") }
             let delay = ClashURLTest(name, request["url"] as? String ?? "")
             return Data("{\"delay\":\(delay)}".utf8)
+        case "reload":
+            guard let yaml = request["configYAML"] as? String, !yaml.isEmpty else {
+                return jsonError("missing configYAML")
+            }
+            guard let service else { return jsonError("内核未运行") }
+            ClashSetAllowLanPermitted(allowLan)
+            let outcome = service.reloadClassified(yaml)
+            if let outcome, !outcome.errorClass.isEmpty,
+               outcome.errorClass != ClashCoreOutcomeCommitted {
+                return jsonError(outcome.message)
+            }
+            appendLog("config reloaded status=\(service.status())")
+            return okJSON()
         case "closeAll":
             ClashCloseAllConnections()
             return okJSON()
@@ -235,8 +252,13 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
         if !v4Addresses.isEmpty {
             let ipv4 = NEIPv4Settings(addresses: v4Addresses, subnetMasks: v4Masks)
             let included = collectV4Routes(options.getInet4RouteAddress())
+            // 隐藏 VPN 图标：不用默认路由，拆成两个 /1 覆盖全网，
+            // iOS 不再判定为全隧道，状态栏不显示 VPN 图标
             ipv4.includedRoutes = included.isEmpty
-                ? [NEIPv4Route(destinationAddress: "0.0.0.0", subnetMask: "0.0.0.0")]
+                ? (hideVPNIcon
+                    ? [NEIPv4Route(destinationAddress: "0.0.0.0", subnetMask: "128.0.0.0"),
+                       NEIPv4Route(destinationAddress: "128.0.0.0", subnetMask: "128.0.0.0")]
+                    : [NEIPv4Route(destinationAddress: "0.0.0.0", subnetMask: "0.0.0.0")])
                 : included
             ipv4.excludedRoutes = collectV4Routes(options.getInet4RouteExcludeAddress())
             settings.ipv4Settings = ipv4
@@ -255,7 +277,10 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
             let ipv6 = NEIPv6Settings(addresses: v6Addresses, networkPrefixLengths: v6Prefixes)
             let included = collectV6Routes(options.getInet6RouteAddress())
             ipv6.includedRoutes = included.isEmpty
-                ? [NEIPv6Route(destinationAddress: "::", networkPrefixLength: 0)]
+                ? (hideVPNIcon
+                    ? [NEIPv6Route(destinationAddress: "::", networkPrefixLength: 1),
+                       NEIPv6Route(destinationAddress: "8000::", networkPrefixLength: 1)]
+                    : [NEIPv6Route(destinationAddress: "::", networkPrefixLength: 0)])
                 : included
             ipv6.excludedRoutes = collectV6Routes(options.getInet6RouteExcludeAddress())
             settings.ipv6Settings = ipv6

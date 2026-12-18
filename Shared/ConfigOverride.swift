@@ -1,93 +1,104 @@
 import Foundation
 
-/// 配置覆写层：把订阅 YAML 改造成能在 iOS 扩展里跑的形态。
-/// 纯文本行处理，不引入 YAML 库；只动顶层键和 rules 段，其余原样保留。
+/// 配置覆写层：订阅 YAML + 模板覆写 + 自定义规则 + 内核开关 -> iOS 扩展可跑形态。
+/// 纯文本块处理，不引入 YAML 库。合并优先级：覆写层托管键 > 模板 > 订阅。
+/// 自定义规则注入最终 rules 最前面。
 ///
-/// 内存保守（扩展上限约 50–70 MB）：
-/// - 剔除 geodata 相关顶层键，GEOIP/GEOSITE 规则换成 .mrs 规则集（CN）或剔除（其他地区）
-/// - 关掉本地监听端口（流量只走隧道）、关 LAN 共享（v1）
-/// 安全：
-/// - external-controller 只绑 127.0.0.1，secret 每次连接随机生成，只经 providerConfiguration 传给扩展
+/// 内存保守（扩展上限约 50–70 MB，提升内存权限下仍保守）：
+/// - 剔除 geodata 顶层键，GEOIP/GEOSITE,CN 换 .mrs 规则集，其他 GEO 规则剔除
+/// 安全：external-controller 只绑 127.0.0.1 + 随机 secret。
 enum ConfigOverride {
     struct Options {
         var controllerPort: Int
         var secret: String
         var mode: ProxyMode
-        var logLevel: String
+        var settings: AppSettings
     }
 
-    /// 需要整段剔除的顶层键（标量或块都删）
-    private static let dropKeys: Set<String> = [
-        "geodata-mode", "geodata-loader", "geo-auto-update", "geo-update-interval",
-        "geox-url", "external-ui", "external-ui-url", "external-controller-tls",
-        "external-controller-unix", "external-controller-pipe",
-        "port", "socks-port", "redir-port", "tproxy-port", "mixed-port",
-        "allow-lan", "bind-address", "lan-allowed-ips", "lan-disallowed-ips",
-        "authentication", "skip-auth-prefixes",
-        "external-controller", "secret", "mode", "log-level",
-        "find-process-mode", "unified-delay", "tcp-concurrent",
-        // tun 由扩展接管：订阅自带 tun 段（桌面端 auto-route 等）在 iOS 不适用，整段换掉
-        "tun",
+    /// 覆写层托管、订阅与模板都不能覆盖的顶层键
+    private static let managedKeys: Set<String> = [
+        "mode", "log-level", "external-controller", "secret",
+        "allow-lan", "mixed-port", "bind-address", "tun",
+        "port", "socks-port", "redir-port", "tproxy-port",
+        "external-controller-tls", "external-controller-unix", "external-controller-pipe",
+        "external-ui", "external-ui-url", "authentication", "skip-auth-prefixes",
+        "lan-allowed-ips", "lan-disallowed-ips",
+        "geodata-mode", "geodata-loader", "geo-auto-update", "geo-update-interval", "geox-url",
+        "ipv6", "find-process-mode", "unified-delay", "tcp-concurrent",
     ]
 
+    // MARK: - 模板语法校验（基础：禁 tab、顶层行必须是 key: 或注释）
+
+    static func validateTemplate(_ yaml: String) -> String? {
+        for (index, line) in yaml.components(separatedBy: "\n").enumerated() {
+            if line.contains("\t") {
+                return "第 \(index + 1) 行有 Tab，YAML 缩进要用空格"
+            }
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+            if line.first != " " && !trimmed.hasPrefix("- ") && topLevelKey(of: line) == nil {
+                return "第 \(index + 1) 行不是合法的顶层键：\(trimmed.prefix(40))"
+            }
+        }
+        return nil
+    }
+
+    // MARK: - 主入口
+
     static func apply(to yaml: String, options: Options) -> String {
-        var kept: [String] = []
-        var inDroppedBlock = false
-        var inRules = false
-        var needsCNDomainRuleSet = false
-        var needsCNIPRuleSet = false
-        // 预扫：订阅已有 rule-providers 时不注入 zzuu-* 规则集（顶层键不能重复），
-        // CN GEO 规则随其他 GEO 规则一并剔除，避免悬空引用
-        let hasRuleProviders = yaml.components(separatedBy: "\n").contains {
-            topLevelKey(of: $0) == "rule-providers"
-        }
-        var hasMatchRule = false
+        let settings = options.settings
+        let subscriptionBlocks = parseBlocks(yaml)
+        let templateBlocks = parseBlocks(settings.templateYAML)
+            .filter { !managedKeys.contains($0.key) }
+        let templateKeys = Set(templateBlocks.map(\.key))
 
-        for rawLine in yaml.components(separatedBy: "\n") {
-            let line = rawLine
-            if let key = topLevelKey(of: line) {
-                inRules = (key == "rules")
-                inDroppedBlock = dropKeys.contains(key)
-                if inDroppedBlock { continue }
-                kept.append(line)
-                continue
-            }
-            if inDroppedBlock {
-                // 块内容（缩进或空行）跟着删；顶层键已在上面处理
-                if line.isEmpty || line.first == " " || line.first == "\t" || line.hasPrefix("- ") {
+        var needsCNDomain = false
+        var needsCNIP = false
+        let finalHasRuleProviders = templateKeys.contains("rule-providers")
+            || subscriptionBlocks.contains { $0.key == "rule-providers" }
+                && !templateKeys.contains("rule-providers")
+
+        // 最终 rules：自定义规则最前 + 模板 rules（模板优先）或订阅 rules（GEO 转换）
+        var ruleLines: [String] = settings.customRules
+            .filter { $0.enabled && ($0.type == "MATCH" || !$0.value.isEmpty) }
+            .map { "  - \($0.ruleLine)" }
+        let sourceRules = templateBlocks.first(where: { $0.key == "rules" })
+            ?? subscriptionBlocks.first(where: { $0.key == "rules" })
+        if let sourceRules {
+            for line in sourceRules.lines.dropFirst() {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+                if !finalHasRuleProviders,
+                   let transformed = transformRule(line, needsCNDomain: &needsCNDomain,
+                                                   needsCNIP: &needsCNIP) {
+                    ruleLines.append(transformed)
+                } else if isGeoRule(line) {
                     continue
+                } else {
+                    ruleLines.append(line.hasPrefix(" ") ? line : "  " + line)
                 }
-                inDroppedBlock = false
             }
-            if inRules, line.trimmingCharacters(in: .whitespaces).uppercased().hasPrefix("- MATCH,") {
-                hasMatchRule = true
-                kept.append(line)
-                continue
-            }
-            if inRules, !hasRuleProviders, let transformed = transformRule(line,
-                                                        needsCNDomain: &needsCNDomainRuleSet,
-                                                        needsCNIP: &needsCNIPRuleSet,
-                                                        hasMatch: &hasMatchRule) {
-                kept.append(transformed)
-                continue
-            }
-            if inRules && isGeoRule(line) {
-                continue // 非 CN 的 GEO 规则直接剔除
-            }
-            kept.append(line)
+        }
+        if !ruleLines.contains(where: {
+            $0.trimmingCharacters(in: .whitespaces).uppercased().hasPrefix("- MATCH,")
+        }) {
+            ruleLines.append("  - MATCH,\(firstGroupName(in: subscriptionBlocks, template: templateBlocks) ?? "DIRECT")")
         }
 
-        var header: [String] = [
+        // 头部托管键
+        var out: [String] = [
             "# zzuu-proxy 覆写层生成，勿手改",
             "mode: \(options.mode.rawValue)",
-            "log-level: \(options.logLevel)",
+            "log-level: \(settings.logLevel)",
+            "ipv6: \(settings.ipv6)",
             "external-controller: 127.0.0.1:\(options.controllerPort)",
             "secret: \(options.secret)",
-            "allow-lan: false",
-            "mixed-port: 0",
-            "find-process-mode: off",
-            "unified-delay: true",
-            "tcp-concurrent: true",
+            "allow-lan: \(settings.lanEnabled)",
+            "mixed-port: \(settings.lanEnabled ? settings.lanPort : 0)",
+            "bind-address: \"*\"",
+            "find-process-mode: \(settings.processMatch ? "strict" : "off")",
+            "unified-delay: \(settings.unifiedDelay)",
+            "tcp-concurrent: \(settings.tcpConcurrent)",
             "tun:",
             "  enable: true",
             "  stack: gvisor",
@@ -95,41 +106,111 @@ enum ConfigOverride {
             "  auto-detect-interface: false",
             "  dns-hijack: [any:53]",
         ]
-        // 订阅无 dns 段时补 fake-ip 默认，DNS 接管地址才有出处；有则原样保留
-        let hasDNS = yaml.components(separatedBy: "\n").contains {
-            topLevelKey(of: $0) == "dns"
+
+        // DNS：模板 > 设置模式 > 订阅原样；都没有时补 fake-ip
+        let subscriptionHasDNS = subscriptionBlocks.contains { $0.key == "dns" }
+        if !templateKeys.contains("dns") {
+            if settings.dnsMode == "fake-ip" || settings.dnsMode == "redir-host" {
+                out += dnsBlock(settings: settings)
+            } else if !subscriptionHasDNS {
+                out += dnsBlock(settings: settings, forceFakeIP: true)
+            }
         }
-        if !hasDNS {
-            header += [
-                "dns:",
+        // Sniffer：模板没有时按开关生成
+        if settings.sniffer && !templateKeys.contains("sniffer") {
+            out += [
+                "sniffer:",
                 "  enable: true",
-                "  listen: 127.0.0.1:1053",
-                "  enhanced-mode: fake-ip",
-                "  fake-ip-range: 198.18.0.1/16",
-                "  nameserver: [223.5.5.5, 119.29.29.29]",
-                "  fallback: [8.8.8.8, 1.1.1.1]",
+                "  override-destination: false",
+                "  sniff:",
+                "    HTTP: {ports: [80, 8080-8880]}",
+                "    TLS: {ports: [443, 8443]}",
+                "    QUIC: {ports: [443, 8443]}",
             ]
         }
-        if (needsCNDomainRuleSet || needsCNIPRuleSet) && !hasRuleProviders {
-            header.append("rule-providers:")
-            if needsCNDomainRuleSet {
-                header.append("  zzuu-cn-domain: {type: http, behavior: domain, format: mrs, url: \"https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.mrs\", path: ./ruleset/zzuu-cn-domain.mrs, interval: 86400}")
+        if (needsCNDomain || needsCNIP) && !finalHasRuleProviders {
+            out.append("rule-providers:")
+            if needsCNDomain {
+                out.append("  zzuu-cn-domain: {type: http, behavior: domain, format: mrs, url: \"https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.mrs\", path: ./ruleset/zzuu-cn-domain.mrs, interval: 86400}")
             }
-            if needsCNIPRuleSet {
-                header.append("  zzuu-cn-ip: {type: http, behavior: ipcidr, format: mrs, url: \"https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/cn.mrs\", path: ./ruleset/zzuu-cn-ip.mrs, interval: 86400}")
+            if needsCNIP {
+                out.append("  zzuu-cn-ip: {type: http, behavior: ipcidr, format: mrs, url: \"https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/cn.mrs\", path: ./ruleset/zzuu-cn-ip.mrs, interval: 86400}")
             }
         }
-        var result = (header + kept).joined(separator: "\n")
-        if !hasMatchRule {
-            result += "\n# zzuu-proxy: 订阅无 MATCH 兜底时由内核默认 DIRECT 处理\n"
+
+        // 订阅块（去掉托管键、模板已覆盖键、rules、按设置去掉 dns/sniffer）
+        for block in subscriptionBlocks {
+            if managedKeys.contains(block.key) || templateKeys.contains(block.key) { continue }
+            if block.key == "rules" { continue }
+            if block.key == "dns" && settings.dnsMode != "off" { continue }
+            if block.key == "sniffer" { continue }   // 上面按开关/模板处理
+            out += block.lines
         }
-        return result
+        // 模板块（rules 已单独合并）
+        for block in templateBlocks where block.key != "rules" {
+            out += block.lines
+        }
+        out.append("rules:")
+        out += ruleLines
+        return out.joined(separator: "\n") + "\n"
     }
 
-    // MARK: - 行处理
+    private static func dnsBlock(settings: AppSettings, forceFakeIP: Bool = false) -> [String] {
+        let fakeIP = forceFakeIP || settings.dnsMode == "fake-ip"
+        var lines = [
+            "dns:",
+            "  enable: true",
+            "  listen: 127.0.0.1:1053",
+            "  ipv6: \(settings.ipv6)",
+            "  enhanced-mode: \(fakeIP ? "fake-ip" : "redir-host")",
+        ]
+        if fakeIP {
+            lines.append("  fake-ip-range: 198.18.0.1/16")
+            let filters = settings.fakeIPFilter
+                .components(separatedBy: "\n")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+            if !filters.isEmpty {
+                lines.append("  fake-ip-filter:")
+                lines += filters.map { "    - \"\($0)\"" }
+            }
+        }
+        lines += [
+            "  default-nameserver: [223.5.5.5, 119.29.29.29]",
+            "  nameserver: [223.5.5.5, 119.29.29.29]",
+            "  fallback: [8.8.8.8, 1.1.1.1]",
+        ]
+        return lines
+    }
 
-    /// 顶层键：无缩进、形如 `key:` 或 `key: value`，排除注释与列表项
-    private static func topLevelKey(of line: String) -> String? {
+    // MARK: - 块解析
+
+    struct Block {
+        var key: String
+        var lines: [String]
+    }
+
+    /// 按顶层键切块；首个键之前的注释丢弃
+    static func parseBlocks(_ yaml: String) -> [Block] {
+        var blocks: [Block] = []
+        for line in yaml.components(separatedBy: "\n") {
+            if let key = topLevelKey(of: line) {
+                blocks.append(Block(key: key, lines: [line]))
+            } else if !blocks.isEmpty {
+                blocks[blocks.count - 1].lines.append(line)
+            }
+        }
+        // 去掉块尾空行
+        for i in blocks.indices {
+            while let last = blocks[i].lines.last,
+                  last.trimmingCharacters(in: .whitespaces).isEmpty {
+                blocks[i].lines.removeLast()
+            }
+        }
+        return blocks
+    }
+
+    static func topLevelKey(of line: String) -> String? {
         guard let first = line.first, first != " ", first != "\t", first != "#", first != "-" else {
             return nil
         }
@@ -141,6 +222,27 @@ enum ConfigOverride {
         return key
     }
 
+    /// 从 proxy-groups 块粗取第一个组名（MATCH 兜底用）
+    private static func firstGroupName(in subscription: [Block], template: [Block]) -> String? {
+        let groups = template.first(where: { $0.key == "proxy-groups" })
+            ?? subscription.first(where: { $0.key == "proxy-groups" })
+        guard let groups else { return nil }
+        for line in groups.lines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("- name:") {
+                return trimmed.dropFirst("- name:".count)
+                    .trimmingCharacters(in: CharacterSet(charactersIn: " '\""))
+            }
+            if trimmed.hasPrefix("name:") {
+                return trimmed.dropFirst("name:".count)
+                    .trimmingCharacters(in: CharacterSet(charactersIn: " '\""))
+            }
+        }
+        return nil
+    }
+
+    // MARK: - GEO 规则转换
+
     private static func isGeoRule(_ line: String) -> Bool {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         guard trimmed.hasPrefix("- ") else { return false }
@@ -148,31 +250,25 @@ enum ConfigOverride {
         return body.hasPrefix("GEOIP,") || body.hasPrefix("GEOSITE,")
     }
 
-    /// GEOIP,CN,<目标>[,no-resolve] -> RULE-SET,zzuu-cn-ip,<目标>[,no-resolve]
-    /// GEOSITE,CN,<目标> -> RULE-SET,zzuu-cn-domain,<目标>
-    /// 返回 nil 表示不是可转换的 CN GEO 规则（调用方再判 isGeoRule 剔除）
     private static func transformRule(_ line: String,
                                       needsCNDomain: inout Bool,
-                                      needsCNIP: inout Bool,
-                                      hasMatch: inout Bool) -> String? {
+                                      needsCNIP: inout Bool) -> String? {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         guard trimmed.hasPrefix("- ") else { return nil }
         let body = String(trimmed.dropFirst(2)).trimmingCharacters(in: CharacterSet(charactersIn: "'\""))
         let parts = body.split(separator: ",", omittingEmptySubsequences: false).map {
             $0.trimmingCharacters(in: .whitespaces)
         }
-        guard let kind = parts.first?.uppercased() else { return nil }
-        if kind == "MATCH" { hasMatch = true; return line }
-        guard parts.count >= 3, parts[1].uppercased() == "CN" else { return nil }
-        let indent = String(line.prefix(while: { $0 == " " }))
+        guard let kind = parts.first?.uppercased(), parts.count >= 3,
+              parts[1].uppercased() == "CN" else { return nil }
         let rest = parts.dropFirst(2).joined(separator: ",")
         switch kind {
         case "GEOIP":
             needsCNIP = true
-            return "\(indent)- RULE-SET,zzuu-cn-ip,\(rest)"
+            return "  - RULE-SET,zzuu-cn-ip,\(rest)"
         case "GEOSITE":
             needsCNDomain = true
-            return "\(indent)- RULE-SET,zzuu-cn-domain,\(rest)"
+            return "  - RULE-SET,zzuu-cn-domain,\(rest)"
         default:
             return nil
         }

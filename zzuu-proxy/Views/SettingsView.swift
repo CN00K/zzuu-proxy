@@ -1,18 +1,22 @@
 import SwiftUI
 
 struct SettingsView: View {
+    @EnvironmentObject private var settingsStore: SettingsStore
+    @EnvironmentObject private var store: SubscriptionStore
     @Environment(\.colorScheme) private var scheme
     @AppStorage("appearance") private var appearance = "system"
-    @AppStorage("hideVPNIcon") private var hideVPNIcon = false
-    @AppStorage("logLevel") private var logLevel = "info"
+    @State private var notifyMessage: String?
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 22) {
+                VStack(spacing: 20) {
                     EditorialHeader(section: "SETTINGS", number: "03", title: "设置")
-                    appearanceSection
+                    proxySection
                     kernelSection
+                    delaySection
+                    subscriptionSection
+                    appearanceSection
                     aboutSection
                 }
                 .padding(.horizontal, 20)
@@ -24,17 +28,217 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - 分组
+    // MARK: - 代理功能
+
+    private var proxySection: some View {
+        SettingsSection(label: "Proxy / 代理") {
+            VStack(spacing: 0) {
+                navRow(icon: "wifi.router", title: "局域网共享代理",
+                       subtitle: settingsStore.settings.lanEnabled
+                           ? "已开启 · 端口 \(settingsStore.settings.lanPort)" : "已关闭") {
+                    LanShareView()
+                }
+                RowDivider()
+                navRow(icon: "list.bullet.rectangle", title: "自定义规则",
+                       subtitle: "\(settingsStore.settings.customRules.filter(\.enabled).count) 条启用") {
+                    CustomRulesView()
+                }
+                RowDivider()
+                navRow(icon: "doc.text", title: "订阅模板覆写",
+                       subtitle: settingsStore.settings.templateYAML.isEmpty ? "未设置" : "已设置") {
+                    TemplateView()
+                }
+                RowDivider()
+                navRow(icon: "checkmark.shield", title: "节点检测",
+                       subtitle: "流媒体 / AI 解锁") {
+                    UnlockCheckView()
+                }
+                RowDivider()
+                navRow(icon: "text.alignleft", title: "日志", subtitle: "内核日志") {
+                    LogsView()
+                }
+            }
+        }
+    }
+
+    private func navRow<Destination: View>(icon: String, title: String,
+                                           subtitle: String,
+                                           @ViewBuilder destination: @escaping () -> Destination) -> some View {
+        NavigationLink(destination: destination) {
+            HStack {
+                SettingRow(icon: icon, title: title, subtitle: subtitle)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(16)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - 内核配置
+
+    private var kernelSection: some View {
+        SettingsSection(label: "Kernel / 内核配置") {
+            VStack(spacing: 0) {
+                HStack {
+                    SettingRow(icon: "text.badge.checkmark", title: "日志等级")
+                    Spacer()
+                    Picker("日志等级", selection: $settingsStore.settings.logLevel) {
+                        ForEach(["debug", "info", "warning", "error", "silent"], id: \.self) {
+                            Text($0).tag($0)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .tint(Theme.foreground(scheme))
+                }
+                .padding(16)
+                RowDivider()
+                toggleRow(icon: "globe", title: "IPv6", isOn: $settingsStore.settings.ipv6)
+                RowDivider()
+                toggleRow(icon: "eye", title: "域名嗅探", isOn: $settingsStore.settings.sniffer)
+                RowDivider()
+                toggleRow(icon: "bolt", title: "TCP 并发", isOn: $settingsStore.settings.tcpConcurrent)
+                RowDivider()
+                toggleRow(icon: "timer", title: "统一延迟", isOn: $settingsStore.settings.unifiedDelay)
+                RowDivider()
+                HStack {
+                    SettingRow(icon: "app.badge", title: "进程匹配",
+                               subtitle: "iOS 上通常无效，保留开关")
+                    Spacer()
+                    Picker("进程匹配", selection: $settingsStore.settings.processMatch) {
+                        Text("关").tag("off")
+                        Text("严格").tag("strict")
+                        Text("始终").tag("always")
+                    }
+                    .pickerStyle(.menu)
+                    .tint(Theme.foreground(scheme))
+                }
+                .padding(16)
+                RowDivider()
+                toggleRow(icon: "eye.slash", title: "隐藏 VPN 图标",
+                          subtitle: "拆分默认路由实现，重连生效",
+                          isOn: $settingsStore.settings.hideVPNIcon)
+            }
+        }
+    }
+
+    private func toggleRow(icon: String, title: String, subtitle: String? = nil,
+                           isOn: Binding<Bool>) -> some View {
+        HStack {
+            SettingRow(icon: icon, title: title, subtitle: subtitle)
+            Spacer()
+            Toggle("", isOn: isOn)
+                .labelsHidden()
+                .tint(Theme.foreground(scheme))
+        }
+        .padding(16)
+    }
+
+    // MARK: - 延迟测速
+
+    private var delaySection: some View {
+        SettingsSection(label: "Delay Test / 延迟测速") {
+            VStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: 8) {
+                    SettingRow(icon: "link", title: "测速 URL")
+                    TextField("https://www.gstatic.com/generate_204",
+                              text: $settingsStore.settings.delayTestURL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                        .font(.subheadline.monospaced())
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 40)
+                        .background(Theme.grouped(scheme),
+                                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .padding(16)
+                RowDivider()
+                stepperRow(icon: "hourglass", title: "超时（秒）",
+                           value: $settingsStore.settings.delayTimeoutSeconds, range: 1...30)
+                RowDivider()
+                stepperRow(icon: "square.grid.2x2", title: "并发数",
+                           value: $settingsStore.settings.delayConcurrency, range: 1...32)
+            }
+        }
+    }
+
+    private func stepperRow(icon: String, title: String,
+                            value: Binding<Int>, range: ClosedRange<Int>) -> some View {
+        HStack {
+            SettingRow(icon: icon, title: title)
+            Spacer()
+            Text("\(value.wrappedValue)")
+                .font(.body.monospacedDigit())
+                .foregroundStyle(Theme.foreground(scheme))
+            Stepper("", value: value, in: range)
+                .labelsHidden()
+        }
+        .padding(16)
+    }
+
+    // MARK: - 订阅自动更新
+
+    private var subscriptionSection: some View {
+        SettingsSection(label: "Subscription / 订阅") {
+            VStack(spacing: 0) {
+                HStack {
+                    SettingRow(icon: "clock.arrow.circlepath", title: "自动更新",
+                               subtitle: "打开 App 时检查到期订阅")
+                    Spacer()
+                    Picker("自动更新", selection: $settingsStore.settings.autoUpdateHours) {
+                        Text("关闭").tag(0)
+                        Text("每 6 小时").tag(6)
+                        Text("每 12 小时").tag(12)
+                        Text("每天").tag(24)
+                        Text("每 3 天").tag(72)
+                    }
+                    .pickerStyle(.menu)
+                    .tint(Theme.foreground(scheme))
+                }
+                .padding(16)
+                RowDivider()
+                HStack {
+                    SettingRow(icon: "bell", title: "到期/流量提醒",
+                               subtitle: notifyMessage ?? "本地通知")
+                    Spacer()
+                    Toggle("", isOn: Binding(
+                        get: { settingsStore.settings.notifyExpire },
+                        set: { newValue in
+                            settingsStore.settings.notifyExpire = newValue
+                            if newValue {
+                                Task {
+                                    let granted = await store.requestNotificationPermission()
+                                    notifyMessage = granted ? "已开启" : "通知权限未授予"
+                                    if granted {
+                                        store.scheduleExpiryNotifications(enabled: true)
+                                    }
+                                }
+                            } else {
+                                store.scheduleExpiryNotifications(enabled: false)
+                                notifyMessage = nil
+                            }
+                        }))
+                        .labelsHidden()
+                        .tint(Theme.foreground(scheme))
+                }
+                .padding(16)
+            }
+        }
+    }
+
+    // MARK: - 外观 / 关于
 
     private var appearanceSection: some View {
-        section(label: "Appearance / 外观") {
-            VStack(alignment: .leading, spacing: 12) {
-                row(icon: "circle.lefthalf.filled", title: "外观模式")
-                HStack(spacing: 8) {
-                    appearanceButton("跟随系统", value: "system")
-                    appearanceButton("浅色", value: "light")
-                    appearanceButton("深色", value: "dark")
-                }
+        SettingsSection(label: "Appearance / 外观") {
+            HStack(spacing: 8) {
+                appearanceButton("跟随系统", value: "system")
+                appearanceButton("浅色", value: "light")
+                appearanceButton("深色", value: "dark")
+                Spacer()
             }
             .padding(16)
         }
@@ -42,118 +246,26 @@ struct SettingsView: View {
 
     private func appearanceButton(_ title: String, value: String) -> some View {
         Button(title) { appearance = value }
-            .buttonStyle(PaperCapsuleButtonStyle(
-                primary: appearance == value, large: false, fillWidth: true))
-            .frame(maxWidth: .infinity)
-    }
-
-    private var kernelSection: some View {
-        section(label: "Kernel / 内核") {
-            VStack(spacing: 0) {
-                HStack {
-                    row(icon: "list.bullet.rectangle", title: "日志等级")
-                    Spacer()
-                    Picker("日志等级", selection: $logLevel) {
-                        Text("静默").tag("silent")
-                        Text("错误").tag("error")
-                        Text("警告").tag("warning")
-                        Text("信息").tag("info")
-                        Text("调试").tag("debug")
-                    }
-                    .pickerStyle(.menu)
-                    .tint(Theme.foreground(scheme))
-                }
-                .padding(16)
-                divider
-                HStack {
-                    row(icon: "eye.slash", title: "隐藏 VPN 图标")
-                    Spacer()
-                    Toggle("", isOn: $hideVPNIcon)
-                        .labelsHidden()
-                        .tint(Theme.foreground(scheme))
-                }
-                .padding(16)
-                divider
-                Text("日志等级与隐藏图标在下次连接时生效")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(16)
-            }
-        }
+            .buttonStyle(PaperCapsuleButtonStyle(primary: appearance == value, large: false))
     }
 
     private var aboutSection: some View {
-        section(label: "About / 关于") {
-            VStack(spacing: 0) {
+        SettingsSection(label: "About / 关于") {
+            VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    row(icon: "info.circle", title: "版本")
+                    Text("zzuu-proxy").font(.headline)
+                        .foregroundStyle(Theme.foreground(scheme))
                     Spacer()
-                    Text(versionText)
+                    Text("1.0.0")
                         .font(.subheadline.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
-                .padding(16)
-                divider
-                HStack {
-                    row(icon: "cpu", title: "内核")
-                    Spacer()
-                    Text("Mihomo（ProjectClash）")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-                .padding(16)
-                divider
-                Text("zzuu-proxy 是开源免费的 iOS 代理客户端，GPL-3.0。全部功能免费，无内购无订阅。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(16)
+                Text("内核 Mihomo（Clash Meta）· GPLv3 开源 · 全部功能免费")
+                    .font(.footnote).foregroundStyle(.secondary)
+                Text("快捷指令：开启代理 / 关闭代理 / 切换代理")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
+            .padding(16)
         }
-    }
-
-    // MARK: - 行与容器
-
-    private func section<Content: View>(label: String,
-                                        @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            MonoLabel(text: label)
-            content()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.card(scheme),
-                            in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .stroke(Theme.hairline(scheme), lineWidth: 0.8))
-                .shadow(color: .black.opacity(scheme == .dark ? 0 : 0.04), radius: 8, y: 2)
-        }
-    }
-
-    /// 墨色单色图标 + 标题。
-    private func row(icon: String, title: String) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(Theme.foreground(scheme))
-                .frame(width: 32, height: 32)
-                .background(Theme.grouped(scheme),
-                            in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            Text(title)
-                .foregroundStyle(Theme.foreground(scheme))
-        }
-    }
-
-    private var divider: some View {
-        Rectangle().fill(Theme.hairline(scheme))
-            .frame(height: 0.8)
-            .padding(.leading, 60)
-    }
-
-    private var versionText: String {
-        let info = Bundle.main.infoDictionary
-        let short = info?["CFBundleShortVersionString"] as? String ?? "1.0"
-        let build = info?["CFBundleVersion"] as? String ?? "1"
-        return "\(short) (\(build))"
     }
 }

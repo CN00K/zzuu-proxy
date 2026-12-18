@@ -2,6 +2,12 @@ import Foundation
 
 // MARK: - 订阅
 
+enum ProfileKind: String, Codable {
+    case subscription   // 订阅链接
+    case file           // 本地文件
+    case manual         // 手动节点（虚拟配置，节点存 ManualNode 列表）
+}
+
 struct Subscription: Codable, Identifiable, Equatable {
     var id: UUID = UUID()
     var name: String
@@ -12,6 +18,42 @@ struct Subscription: Codable, Identifiable, Equatable {
     var total: Int64 = 0            // 0 = 不限/未知
     var expire: Int64 = 0           // unix 秒，0 = 未知
     var updatedAt: Date = Date()
+    var kind: ProfileKind = .subscription
+    var autoUpdateHours: Int? = nil // nil = 跟随全局设置
+
+    init(id: UUID = UUID(), name: String, urlString: String?, configYAML: String,
+         upload: Int64 = 0, download: Int64 = 0, total: Int64 = 0, expire: Int64 = 0,
+         updatedAt: Date = Date(), kind: ProfileKind = .subscription,
+         autoUpdateHours: Int? = nil) {
+        self.id = id
+        self.name = name
+        self.urlString = urlString
+        self.configYAML = configYAML
+        self.upload = upload
+        self.download = download
+        self.total = total
+        self.expire = expire
+        self.updatedAt = updatedAt
+        self.kind = kind
+        self.autoUpdateHours = autoUpdateHours
+    }
+
+    // 兼容旧版 JSON（缺 kind/autoUpdateHours）
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decode(String.self, forKey: .name)
+        urlString = try c.decodeIfPresent(String.self, forKey: .urlString)
+        configYAML = try c.decode(String.self, forKey: .configYAML)
+        upload = try c.decodeIfPresent(Int64.self, forKey: .upload) ?? 0
+        download = try c.decodeIfPresent(Int64.self, forKey: .download) ?? 0
+        total = try c.decodeIfPresent(Int64.self, forKey: .total) ?? 0
+        expire = try c.decodeIfPresent(Int64.self, forKey: .expire) ?? 0
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+        kind = try c.decodeIfPresent(ProfileKind.self, forKey: .kind)
+            ?? (urlString == nil ? .file : .subscription)
+        autoUpdateHours = try c.decodeIfPresent(Int.self, forKey: .autoUpdateHours)
+    }
 
     var usedBytes: Int64 { upload + download }
     var remainingBytes: Int64 { total > 0 ? max(total - usedBytes, 0) : 0 }

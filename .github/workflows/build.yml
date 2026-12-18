@@ -123,6 +123,10 @@ jobs:
           [ -f "$appex/archived-expanded-entitlements.xcent" ] || cp PacketTunnel/PacketTunnel.entitlements "$appex/archived-expanded-entitlements.xcent"
           cp zzuu-proxy/zzuu-proxy.entitlements "$app/zzuu-proxy.entitlements"
           cp PacketTunnel/PacketTunnel.entitlements "$appex/PacketTunnel.entitlements"
+          widget="$app/PlugIns/ZzuuProxyWidget.appex"
+          test -d "$widget"
+          [ -f "$widget/archived-expanded-entitlements.xcent" ] || cp ZzuuProxyWidget/ZzuuProxyWidget.entitlements "$widget/archived-expanded-entitlements.xcent"
+          cp ZzuuProxyWidget/ZzuuProxyWidget.entitlements "$widget/ZzuuProxyWidget.entitlements"
           grep -q packet-tunnel-provider "$app/archived-expanded-entitlements.xcent"
           grep -q packet-tunnel-provider "$appex/archived-expanded-entitlements.xcent"
           find Payload -name .DS_Store -delete || true
@@ -140,6 +144,9 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$app/PlugIns/PacketTunnel.appex/Info.plist"
           xcrun lipo "$app/zzuu-proxy" -verify_arch arm64
           xcrun lipo "$app/PlugIns/PacketTunnel.appex/PacketTunnel" -verify_arch arm64
+          test -d "$app/PlugIns/ZzuuProxyWidget.appex"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/PlugIns/ZzuuProxyWidget.appex/Info.plist"
+          xcrun lipo "$app/PlugIns/ZzuuProxyWidget.appex/ZzuuProxyWidget" -verify_arch arm64
           unzip -l zzuu-proxy-unsigned.ipa | head -40
 
       - name: Upload unsigned IPA
