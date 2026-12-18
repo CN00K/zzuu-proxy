@@ -1,19 +1,32 @@
 import SwiftUI
+import UIKit
 
 struct LogsView: View {
     @EnvironmentObject private var tunnel: TunnelManager
     @Environment(\.colorScheme) private var scheme
     @State private var logText = ""
     @State private var loading = false
+    @State private var copied = false
 
     var body: some View {
         ScrollView {
                 VStack(spacing: 16) {
                     EditorialHeader(section: "LOGS", title: "日志",
-                                    subtitle: tunnel.isConnected ? nil : "未连接，连接后可查看内核日志")
+                                    subtitle: tunnel.isConnected
+                                        ? nil
+                                        : "未连接时显示上次启动/断开记录")
                     HStack {
-                        MonoLabel(text: "Kernel / 内核日志")
+                        MonoLabel(text: tunnel.isConnected ? "Kernel / 内核日志" : "Last Failure / 上次记录")
                         Spacer()
+                        Button {
+                            UIPasteboard.general.string = logText
+                            copied = true
+                        } label: {
+                            Label(copied ? "已复制" : "复制日志",
+                                  systemImage: copied ? "checkmark" : "doc.on.doc")
+                        }
+                        .buttonStyle(PaperCapsuleButtonStyle(primary: false, large: false))
+                        .disabled(logText.isEmpty)
                         Button {
                             Task { await reload() }
                         } label: {
@@ -24,12 +37,10 @@ struct LogsView: View {
                             }
                         }
                         .buttonStyle(PaperCapsuleButtonStyle(primary: false, large: false))
-                        .disabled(loading || !tunnel.isConnected)
+                        .disabled(loading)
                     }
                     PaperCard(radius: 20) {
-                        Text(logText.isEmpty
-                             ? (tunnel.isConnected ? "暂无日志" : "未连接，连接后可查看内核日志")
-                             : logText)
+                        Text(logText.isEmpty ? "暂无日志" : logText)
                             .font(.caption.monospaced())
                             .foregroundStyle(Theme.foreground(scheme))
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -43,12 +54,15 @@ struct LogsView: View {
             .pageBackground()
             .navigationBarTitleDisplayMode(.inline)
             .task { await reload() }
+            .onChange(of: tunnel.status) { _, _ in
+                Task { await reload() }
+            }
     }
 
     private func reload() async {
-        guard tunnel.isConnected else { return }
         loading = true
         defer { loading = false }
+        copied = false
         logText = await tunnel.fetchLogs()
     }
 }

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Network
 import NetworkExtension
@@ -7,6 +8,13 @@ import os.log
 /// zzuu-proxy 隧道扩展：内嵌 Mihomo 内核（ProjectClash Clash.xcframework）。
 /// 配置经 providerConfiguration 传入（不依赖 App Groups），
 /// 主 App 经 provider 消息调内核直调 API（ClashProxiesJSON 等），不走 REST。
+///
+/// 启动序列对齐参照工程 Clash-Client ExtensionProvider 的已知可用形态：
+/// 物理路径就绪门 -> ClashSetup（进程内只调一次）-> ClashNewService ->
+/// startClassified（outcome nil 视为失败）-> openTun 内应用网络设置后
+/// 优先直连系统 utun fd，找不到才走 PacketFlowBridge socketpair 回退。
+/// 每步写启动日志并落盘扩展容器 startup.log；失败原因经
+/// CustomNSError userInfo 透传到主 App 的 disconnect error。
 final class PacketTunnelProvider: NEPacketTunnelProvider {
     private let core = ExtensionCore()
     private static let log = Logger(subsystem: "me.zzuu.zzuu-proxy.tunnel", category: "provider")
@@ -19,11 +27,17 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
         core.hideVPNIcon = configuration?["hideVPNIcon"] as? Bool ?? false
         core.allowLan = configuration?["allowLan"] as? Bool ?? false
-        try core.start(yaml: yaml)
+        do {
+            try core.start(yaml: yaml)
+        } catch {
+            core.noteStartFailure(error)
+            throw error
+        }
         Self.log.info("tunnel started core=\(ClashVersion(), privacy: .public)")
     }
 
     override func stopTunnel(with reason: NEProviderStopReason) async {
+        core.appendLog("stopTunnel reason=\(reason.rawValue)")
         core.stop()
     }
 
@@ -63,60 +77,119 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
     var allowLan = false
     private(set) var service: ClashBoxService?
     private var bridge: PacketFlowBridge?
-    private var pathMonitor: NWPathMonitor?
+    /// 长-lived packetFlow 读包装（与参照工程一致，整个扩展进程只建一个，
+    /// 避免每次 openTun 新建包装导致 readPackets 完成回调互相顶替）
+    private var packetFlowReads: SharedPacketFlowReads?
     private var interfaceListener: (any ClashInterfaceUpdateListenerProtocol)?
+
+    // 物理路径快照（启动门 + 接口监视 + getInterfaces 共用）
+    private let pathLock = NSLock()
+    private var pathSnapshot: PhysicalPathSnapshot?
+    private var pathMonitor: ApplePhysicalPathMonitor?
+    private let pathQueue = DispatchQueue(label: "me.zzuu.zzuu-proxy.path")
+    private var ownTunnelAddresses: Set<String> = []
 
     private lazy var logBatchWriter = LogBatchWriter { [weak self] line in
         self?.appendLog(line)
     }
     private let logLock = NSLock()
     private var logLines: [String] = []
+    private var logFileHandle: FileHandle?
+
+    /// ClashSetup 进程内只调一次（重连时扩展进程可能复用，重复 setup 内核可能报错）
+    private static var didSetup = false
+    private static let setupLock = NSLock()
 
     // MARK: 启停
 
     func start(yaml: String) throws {
+        resetStartupLog()
+        appendLog("start begin yamlBytes=\(yaml.utf8.count) hideVPNIcon=\(hideVPNIcon) allowLan=\(allowLan)")
+
         let home = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let working = home.appendingPathComponent("working", isDirectory: true)
         let temp = home.appendingPathComponent("temp", isDirectory: true)
-        for dir in [working, temp] {
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let persistentCache = URL(fileURLWithPath: NSHomeDirectory() + "/Library/Application Support",
+                                  isDirectory: true)
+        for dir in [working, temp, persistentCache] {
+            do {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            } catch {
+                appendLog("mkdir failed \(dir.lastPathComponent): \(error.localizedDescription)")
+            }
+        }
+        appendLog("dirs ready base=\(home.path)")
+
+        // 物理路径就绪门：内核启动前先拿到真实物理接口，
+        // 否则 startDefaultInterfaceMonitor/getInterfaces 在启动瞬间是空的
+        startPathMonitorIfNeeded()
+        let snapshot = waitForPhysicalPath(timeout: 5)
+        if let snapshot {
+            appendLog("physical path ready iface=\(snapshot.interfaceName) index=\(snapshot.interfaceIndex) type=\(snapshot.interfaceType) v4=\(snapshot.supportsIPv4) v6=\(snapshot.supportsIPv6)")
+        } else {
+            appendLog("physical path not ready within 5s, starting core anyway")
         }
 
-        let options = ClashSetupOptions()
-        options.basePath = home.path
-        options.workingPath = working.path
-        options.tempPath = temp.path
-        options.persistentCacheDirectory = NSHomeDirectory() + "/Library/Application Support"
-        options.timeZone = TimeZone.current.identifier
-        options.logMaxLines = 1000
-        options.ipQueryMode = "config"
-        options.tunIPv6Mode = "config"
-        options.runtimeProfile = "iosPacketTunnel"
-        options.maxProcs = 2
-        options.includeAllNetworks = false
-        options.systemDNSServerLines = ClashSystemResolverLines()
-
         var error: NSError?
-        ClashSetup(options, &error)
-        if let error { throw error }
+        Self.setupLock.lock()
+        let alreadySetup = Self.didSetup
+        if !alreadySetup { Self.didSetup = true }
+        Self.setupLock.unlock()
+        if alreadySetup {
+            appendLog("ClashSetup skipped (already setup in this process)")
+        } else {
+            let options = ClashSetupOptions()
+            options.basePath = home.path
+            options.workingPath = working.path
+            options.tempPath = temp.path
+            options.persistentCacheDirectory = persistentCache.path
+            options.timeZone = TimeZone.current.identifier
+            options.logMaxLines = 1000
+            options.ipQueryMode = "config"
+            options.tunIPv6Mode = "config"
+            options.runtimeProfile = "iosPacketTunnel"
+            options.maxProcs = 2
+            options.includeAllNetworks = false
+            options.systemDNSServerLines = ClashSystemResolverLines()
+            appendLog("ClashSetup begin resolvers=\(options.systemDNSServerLines.isEmpty ? "none" : "present")")
+            ClashSetup(options, &error)
+            if let error {
+                appendLog("ClashSetup failed: \(error.localizedDescription)")
+                Self.setupLock.lock(); Self.didSetup = false; Self.setupLock.unlock()
+                throw error
+            }
+            appendLog("ClashSetup done")
+        }
 
         // 扩展内存上限约 50–70 MB，GC 更积极一点
         let runtimeOptions = ClashRuntimeSetupOptions()
         runtimeOptions.gcPercent = 10
         var runtimeError: NSError?
         ClashReloadSetupOptions(runtimeOptions, &runtimeError)
+        if let runtimeError {
+            appendLog("gcPercent not applied: \(runtimeError.localizedDescription)")
+        }
 
         ClashSetAllowLanPermitted(allowLan)
         ClashSetLogBatchWriter(logBatchWriter)
 
         guard let service = ClashNewService(self, &error) else {
-            throw error ?? CoreError.serviceUnavailable("NewService 返回 nil")
+            let reason = error?.localizedDescription ?? "NewService 返回 nil"
+            appendLog("ClashNewService failed: \(reason)")
+            throw CoreError.serviceUnavailable("NewService 失败：\(reason)")
         }
         self.service = service
+        appendLog("service created, startClassified begin")
 
         let outcome = service.startClassified(yaml)
-        if let outcome, !outcome.errorClass.isEmpty, outcome.errorClass != ClashCoreOutcomeCommitted {
-            throw CoreError.coreRefused(outcome.message)
+        guard let outcome else {
+            appendLog("startClassified returned nil outcome")
+            throw CoreError.coreRefused("内核启动无返回（startClassified outcome nil）")
+        }
+        appendLog("startClassified outcome class=\(outcome.errorClass) message=\(outcome.message)")
+        if !outcome.errorClass.isEmpty, outcome.errorClass != ClashCoreOutcomeCommitted {
+            throw CoreError.coreRefused(outcome.message.isEmpty
+                ? "内核拒绝配置（\(outcome.errorClass)）" : outcome.message)
         }
         appendLog("tunnel started core=\(ClashVersion()) status=\(service.status())")
     }
@@ -126,11 +199,22 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
         service = nil
         bridge?.stop()
         bridge = nil
-        pathMonitor?.cancel()
-        pathMonitor = nil
         interfaceListener = nil
+        // pathMonitor 保留：重连时物理路径快照还在，启动门不用再等
     }
 
+    /// 启动失败时把原因+最近日志尾巴拼进错误描述，主 App 经
+    /// fetchLastDisconnectError 能直接看到，不依赖共享容器
+    func noteStartFailure(_ error: Error) {
+        appendLog("start failed: \(error.localizedDescription)")
+    }
+
+    func failureSummary(_ headline: String) -> String {
+        logLock.lock()
+        let tail = logLines.suffix(6).joined(separator: " | ")
+        logLock.unlock()
+        return tail.isEmpty ? headline : "\(headline)；最近日志：\(tail)"
+    }
     // MARK: provider 消息（cmd 协议与 Clash-Client ExtensionProvider 一致的子集）
 
     func handleMessage(_ data: Data) -> Data {
@@ -152,10 +236,7 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
         case "logs":
             return Data(ClashRecentLogsJSON().utf8)
         case "appLogs":
-            logLock.lock()
-            let text = logLines.joined(separator: "\n")
-            logLock.unlock()
-            return jsonObject(["ok": true, "logs": text])
+            return jsonObject(["ok": true, "logs": startupLogText()])
         case "setMode":
             guard let mode = request["mode"] as? String else { return jsonError("missing mode") }
             do {
@@ -185,7 +266,8 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
             guard let service else { return jsonError("内核未运行") }
             ClashSetAllowLanPermitted(allowLan)
             let outcome = service.reloadClassified(yaml)
-            if let outcome, !outcome.errorClass.isEmpty,
+            guard let outcome else { return jsonError("内核重载无返回（reloadClassified outcome nil）") }
+            if !outcome.errorClass.isEmpty,
                outcome.errorClass != ClashCoreOutcomeCommitted {
                 return jsonError(outcome.message)
             }
@@ -219,7 +301,8 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
     func tunFailed(_ reason: String?) {
         let reason = reason ?? "no reason given"
         appendLog("tunnel descriptor failed: \(reason)")
-        provider?.cancelTunnelWithError(CoreError.serviceUnavailable("隧道描述符失效：\(reason)"))
+        provider?.cancelTunnelWithError(
+            CoreError.serviceUnavailable(failureSummary("隧道描述符失效：\(reason)")))
     }
 
     func openTun(_ options: (any ClashTunOptionsProtocol)?,
@@ -227,27 +310,35 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
         guard let options else { throw CoreError.serviceUnavailable("OpenTun: nil options") }
         guard let ret0_ else { throw CoreError.serviceUnavailable("OpenTun: nil return pointer") }
         guard let provider else { throw CoreError.serviceUnavailable("provider released") }
+        appendLog("openTun entered")
 
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
         let mtu = options.getMTU()
-        settings.mtu = NSNumber(value: (1280...9000).contains(Int(mtu)) ? mtu : 1500)
+        guard (1280...9000).contains(Int(mtu)) else {
+            throw CoreError.serviceUnavailable("OpenTun: 内核返回非法 MTU \(mtu)")
+        }
+        settings.mtu = NSNumber(value: mtu)
+        settings.tunnelOverheadBytes = nil
 
         let dnsBox = try options.getDNSServerAddress()
-        if !dnsBox.value.isEmpty {
-            let dns = NEDNSSettings(servers: [dnsBox.value])
-            dns.matchDomains = [""]
-            dns.matchDomainsNoSearch = true
-            settings.dnsSettings = dns
+        guard !dnsBox.value.isEmpty else {
+            throw CoreError.serviceUnavailable("OpenTun: DNS 接管地址为空")
         }
+        let dns = NEDNSSettings(servers: [dnsBox.value])
+        dns.matchDomains = [""]
+        dns.matchDomainsNoSearch = true
+        if #available(iOS 26.0, *) { dns.allowFailover = false }
+        settings.dnsSettings = dns
 
         var v4Addresses: [String] = []
         var v4Masks: [String] = []
-        if let iterator = options.getInet4Address() {
-            while iterator.hasNext() {
-                guard let prefix = iterator.next() else { break }
-                v4Addresses.append(prefix.address())
-                v4Masks.append(prefix.mask())
-            }
+        guard let v4Iterator = options.getInet4Address() else {
+            throw CoreError.serviceUnavailable("OpenTun: Inet4Address 迭代器为空")
+        }
+        while v4Iterator.hasNext() {
+            guard let prefix = v4Iterator.next() else { break }
+            v4Addresses.append(prefix.address())
+            v4Masks.append(prefix.mask())
         }
         if !v4Addresses.isEmpty {
             let ipv4 = NEIPv4Settings(addresses: v4Addresses, subnetMasks: v4Masks)
@@ -266,9 +357,9 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
 
         var v6Addresses: [String] = []
         var v6Prefixes: [NSNumber] = []
-        if let iterator = options.getInet6Address() {
-            while iterator.hasNext() {
-                guard let prefix = iterator.next() else { break }
+        if let v6Iterator = options.getInet6Address() {
+            while v6Iterator.hasNext() {
+                guard let prefix = v6Iterator.next() else { break }
                 v6Addresses.append(prefix.address())
                 v6Prefixes.append(NSNumber(value: prefix.prefix()))
             }
@@ -285,6 +376,10 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
             ipv6.excludedRoutes = collectV6Routes(options.getInet6RouteExcludeAddress())
             settings.ipv6Settings = ipv6
         }
+        pathLock.lock()
+        ownTunnelAddresses = Set(v4Addresses + v6Addresses)
+        pathLock.unlock()
+        appendLog("openTun settings built mtu=\(mtu) dns=\(dnsBox.value) v4=\(v4Addresses) v6=\(v6Addresses)")
 
         // openTun 是内核同步回调，阻塞等系统应用网络设置
         let semaphore = DispatchSemaphore(value: 0)
@@ -294,22 +389,66 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
             semaphore.signal()
         }
         guard semaphore.wait(timeout: .now() + 20) == .success else {
-            throw CoreError.serviceUnavailable("系统应用隧道设置超时")
+            appendLog("setTunnelNetworkSettings timed out after 20s")
+            throw CoreError.serviceUnavailable(failureSummary("系统应用隧道设置超时（20s）"))
         }
-        if let settingsError { throw settingsError }
+        if let settingsError {
+            appendLog("setTunnelNetworkSettings failed: \(settingsError.localizedDescription)")
+            throw CoreError.serviceUnavailable(
+                failureSummary("系统应用隧道设置失败：\(settingsError.localizedDescription)"))
+        }
+        appendLog("tunnel network settings applied")
 
+        // 优先直连系统 utun fd（与参照工程一致，readsTheTunnelDirectly）；
+        // 找不到才走 PacketFlowBridge socketpair 回退
+        if let direct = Self.systemTunnelDescriptor() {
+            bridge?.stop()
+            bridge = nil
+            appendLog("openTun direct utun fd=\(direct)")
+            ret0_.pointee = direct
+            return
+        }
+        appendLog("openTun no direct utun fd, falling back to packet bridge")
+        if packetFlowReads == nil {
+            packetFlowReads = SharedPacketFlowReads(provider.packetFlow)
+        }
         bridge?.stop()
         let made = PacketFlowBridge(
-            packetFlow: SharedPacketFlowReads(provider.packetFlow),
+            packetFlow: packetFlowReads!,
             configuration: .default,
             logLine: { [weak self] line in self?.appendLog(line) }
-        ) { [weak provider] error in
-            provider?.cancelTunnelWithError(error)
+        ) { [weak self, weak provider] error in
+            self?.appendLog("packet bridge failed: \(error.localizedDescription)")
+            provider?.cancelTunnelWithError(
+                CoreError.serviceUnavailable(
+                    self?.failureSummary("包流桥失效：\(error.localizedDescription)")
+                        ?? "包流桥失效：\(error.localizedDescription)"))
         }
-        let fd = try made.start()
+        let fd: Int32
+        do {
+            fd = try made.start()
+        } catch {
+            appendLog("packet bridge start failed: \(error.localizedDescription)")
+            throw CoreError.serviceUnavailable(
+                failureSummary("包流桥启动失败：\(error.localizedDescription)"))
+        }
         bridge = made
         appendLog("packet bridge started fd=\(fd)")
         ret0_.pointee = fd
+    }
+
+    /// 扫描进程 fd 找系统 utun 控制套接字（SYSPROTO_CONTROL + UTUN_OPT_IFNAME）
+    static func systemTunnelDescriptor() -> Int32? {
+        let controlProtocol: Int32 = 2   // SYSPROTO_CONTROL
+        let interfaceNameOption: Int32 = 2  // UTUN_OPT_IFNAME
+        var name = [CChar](repeating: 0, count: Int(IFNAMSIZ))
+        for descriptor: Int32 in 0..<1024 {
+            var length = socklen_t(name.count)
+            guard getsockopt(descriptor, controlProtocol, interfaceNameOption,
+                             &name, &length) == 0 else { continue }
+            if String(cString: name).hasPrefix("utun") { return descriptor }
+        }
+        return nil
     }
 
     func usePlatformAutoDetectControl() -> Bool { false }
@@ -321,44 +460,90 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
     func startDefaultInterfaceMonitor(_ listener: (any ClashInterfaceUpdateListenerProtocol)?) throws {
         guard let listener else { return }
         interfaceListener = listener
-        let monitor = NWPathMonitor()
-        pathMonitor = monitor
-        monitor.pathUpdateHandler = { [weak self] path in
-            guard let self, let listener = self.interfaceListener else { return }
-            let physical = path.availableInterfaces.first {
-                $0.type == .wifi || $0.type == .cellular || $0.type == .wiredEthernet
-            }
-            guard let physical else { return }
-            let kind: String
-            switch physical.type {
-            case .wifi: kind = "WIFI"
-            case .cellular: kind = "CELLULAR"
-            case .wiredEthernet: kind = "WIRED"
-            default: kind = ""
-            }
-            ClashSetNetworkIdentity(kind, "", "", "", "")
-            listener.updateDefaultInterface(
-                physical.name,
-                interfaceIndex: Int32(bitPattern: if_nametoindex(physical.name)),
-                isExpensive: path.isExpensive,
-                isConstrained: path.isConstrained,
-                supportsIPv4: path.supportsIPv4,
-                supportsIPv6: path.supportsIPv6)
+        startPathMonitorIfNeeded()
+        // 同步发布当前物理路径（参照工程 publishInitialPath）：
+        // 内核注册监视的当下就要有默认接口，不能等 NWPathMonitor 异步回调
+        if let snapshot = currentSnapshot(), snapshot.isReady {
+            publish(snapshot, to: listener)
+            appendLog("interface monitor initial publish \(snapshot.interfaceName) index=\(snapshot.interfaceIndex)")
+        } else {
+            appendLog("interface monitor started without ready path yet")
         }
-        monitor.start(queue: DispatchQueue(label: "me.zzuu.zzuu-proxy.path"))
     }
 
     func closeDefaultInterfaceMonitor(_ listener: (any ClashInterfaceUpdateListenerProtocol)?) throws {
-        pathMonitor?.cancel()
-        pathMonitor = nil
         interfaceListener = nil
     }
 
     func getInterfaces() throws -> any ClashNetworkInterfaceIteratorProtocol {
-        EmptyInterfaceIterator()
+        let snapshot = currentSnapshot()
+        pathLock.lock()
+        let own = ownTunnelAddresses
+        pathLock.unlock()
+        let records = PhysicalInterfaceInventory.build(
+            raw: PhysicalInterfaceInventory.enumerate(),
+            available: snapshot?.availableInterfaces ?? [],
+            pathIsExpensive: snapshot?.expensive ?? false,
+            defaultInterfaceIndex: snapshot?.interfaceIndex ?? 0,
+            ownTunnelAddresses: own)
+        appendLog("getInterfaces -> \(records.count) interfaces")
+        return InterfaceIterator(records)
     }
 
     func underNetworkExtension() -> Bool { true }
+
+    // MARK: 物理路径
+
+    private func startPathMonitorIfNeeded() {
+        pathLock.lock()
+        let exists = pathMonitor != nil
+        pathLock.unlock()
+        guard !exists else { return }
+        let monitor = ApplePhysicalPathMonitor(logHandler: { [weak self] line in
+            self?.appendLog(line)
+        })
+        monitor.updateHandler = { [weak self] snapshot in
+            guard let self else { return }
+            self.pathLock.lock()
+            self.pathSnapshot = snapshot
+            self.pathLock.unlock()
+            if snapshot.isReady, let listener = self.interfaceListener {
+                self.publish(snapshot, to: listener)
+            }
+        }
+        pathLock.lock()
+        pathMonitor = monitor
+        pathLock.unlock()
+        monitor.start(queue: pathQueue)
+    }
+
+    private func currentSnapshot() -> PhysicalPathSnapshot? {
+        pathLock.lock()
+        defer { pathLock.unlock() }
+        return pathSnapshot
+    }
+
+    private func waitForPhysicalPath(timeout: TimeInterval) -> PhysicalPathSnapshot? {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if let snapshot = currentSnapshot(), snapshot.isReady { return snapshot }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        return currentSnapshot()?.isReady == true ? currentSnapshot() : nil
+    }
+
+    private func publish(_ snapshot: PhysicalPathSnapshot,
+                         to listener: any ClashInterfaceUpdateListenerProtocol) {
+        let identity = NetworkIdentity(snapshot)
+        ClashSetNetworkIdentity(identity.kind, identity.routers, "", "", "")
+        listener.updateDefaultInterface(
+            snapshot.interfaceName,
+            interfaceIndex: Int32(bitPattern: snapshot.interfaceIndex),
+            isExpensive: snapshot.expensive,
+            isConstrained: snapshot.constrained,
+            supportsIPv4: snapshot.supportsIPv4,
+            supportsIPv6: snapshot.supportsIPv6)
+    }
 
     // MARK: 辅助
 
@@ -384,21 +569,103 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
         return routes
     }
 
-    private func appendLog(_ line: String) {
+    // MARK: 启动日志（内存 + 落盘扩展容器 startup.log）
+
+    private var startupLogURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("startup.log")
+    }
+
+    private func resetStartupLog() {
         logLock.lock()
-        logLines.append(line)
-        if logLines.count > 1000 { logLines.removeFirst(logLines.count - 1000) }
+        logLines = []
+        try? logFileHandle?.close()
+        logFileHandle = nil
+        try? "".write(to: startupLogURL, atomically: true, encoding: .utf8)
+        logFileHandle = try? FileHandle(forWritingTo: startupLogURL)
+        _ = try? logFileHandle?.seekToEnd()
         logLock.unlock()
+    }
+
+    func appendLog(_ line: String) {
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        let entry = "[\(stamp)] \(line)"
+        logLock.lock()
+        logLines.append(entry)
+        if logLines.count > 1000 { logLines.removeFirst(logLines.count - 1000) }
+        if let data = (entry + "\n").data(using: .utf8) {
+            try? logFileHandle?.write(contentsOf: data)
+        }
+        logLock.unlock()
+    }
+
+    func startupLogText() -> String {
+        logLock.lock()
+        let memory = logLines.joined(separator: "\n")
+        logLock.unlock()
+        if !memory.isEmpty { return memory }
+        return (try? String(contentsOf: startupLogURL, encoding: .utf8)) ?? ""
     }
 }
 
-/// v1 不枚举物理接口给内核（auto-detect-interface 已关），返回空迭代器
-final class EmptyInterfaceIterator: NSObject, ClashNetworkInterfaceIteratorProtocol {
-    func len() -> Int32 { 0 }
-    func hasNext() -> Bool { false }
-    func next() -> ClashNetworkInterface? { nil }
+// MARK: - CoreError 透传（reason 进 userInfo，主 App disconnect error 能看到真实原因）
+
+extension ExtensionCore.CoreError: CustomNSError {
+    static var errorDomain: String { "me.zzuu.zzuu-proxy.tunnel" }
+
+    var errorCode: Int {
+        switch self {
+        case .noConfiguration: return 0
+        case .serviceUnavailable: return 1
+        case .coreRefused: return 2
+        }
+    }
+
+    var errorUserInfo: [String: Any] {
+        [NSLocalizedDescriptionKey: errorDescription ?? "未知错误"]
+    }
 }
 
+/// getInterfaces 真实枚举迭代器（数据来自 Adapter 的 PhysicalInterfaceInventory）
+final class InterfaceIterator: NSObject, ClashNetworkInterfaceIteratorProtocol {
+    private var remaining: ArraySlice<PhysicalInterfaceInventory.Record>
+    private let count: Int32
+
+    init(_ records: [PhysicalInterfaceInventory.Record]) {
+        remaining = records[...]
+        count = Int32(clamping: records.count)
+    }
+
+    func len() -> Int32 { count }
+    func hasNext() -> Bool { !remaining.isEmpty }
+
+    func next() -> ClashNetworkInterface? {
+        guard let record = remaining.popFirst() else { return nil }
+        let interface = ClashNetworkInterface()
+        interface.name = record.name
+        interface.index = Int32(bitPattern: record.index)
+        interface.mtu = record.mtu
+        interface.flags = record.flags.rawValue
+        interface.type = record.type.rawValue
+        interface.metered = record.metered
+        interface.addresses = StringIterator(record.addresses)
+        return interface
+    }
+
+    final class StringIterator: NSObject, ClashStringIteratorProtocol {
+        private var remaining: ArraySlice<String>
+        private let count: Int32
+
+        init(_ values: [String]) {
+            remaining = values[...]
+            count = Int32(clamping: values.count)
+        }
+
+        func len() -> Int32 { count }
+        func hasNext() -> Bool { !remaining.isEmpty }
+        func next() -> String { remaining.popFirst() ?? "" }
+    }
+}
 
 /// 内核批量日志回调（ClashSetLogBatchWriter 注册，linesJSON 为 JSON 字符串数组）
 final class LogBatchWriter: NSObject, ClashLogBatchWriterProtocol {

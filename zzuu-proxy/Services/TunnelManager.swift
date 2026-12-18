@@ -9,6 +9,9 @@ final class TunnelManager: ObservableObject {
     @Published private(set) var proxies = ProxiesSnapshot()
     @Published private(set) var traffic = TrafficSnapshot()
     @Published var lastError: String?
+    /// 上次隧道断开/启动失败记录（落盘 UserDefaults，未连接时日志页也能看）
+    @Published private(set) var lastFailureRecord: String? =
+        UserDefaults.standard.string(forKey: "lastTunnelFailure")
     @Published private(set) var connectedSince: Date?
     @Published private(set) var activeProfileName: String?
     /// 未连接 TCP 连通测速结果（节点名 -> ms，0 = 不通/超时）
@@ -78,7 +81,7 @@ final class TunnelManager: ObservableObject {
             pendingSelections = selections
             try manager.connection.startVPNTunnel()
         } catch {
-            lastError = "启动失败：\(error.localizedDescription)"
+            recordFailure("启动失败：\(error.localizedDescription)")
         }
     }
 
@@ -153,7 +156,7 @@ final class TunnelManager: ObservableObject {
                     connection.fetchLastDisconnectError { [weak self] error in
                         guard let error else { return }
                         Task { @MainActor in
-                            self?.lastError = "隧道断开：\(error.localizedDescription)"
+                            self?.recordFailure("隧道断开：\(error.localizedDescription)")
                         }
                     }
                 }
@@ -352,21 +355,59 @@ final class TunnelManager: ObservableObject {
         }
     }
 
+    private func recordFailure(_ message: String) {
+        lastError = message
+        let stamp = DateFormatter.localizedString(from: Date(), dateStyle: .medium, timeStyle: .medium)
+        let record = "[\(stamp)] \(message)"
+        lastFailureRecord = record
+        UserDefaults.standard.set(record, forKey: "lastTunnelFailure")
+    }
+
     func fetchLogs() async -> String {
-        guard let data = await sendCommand(["cmd": "logs"]) else { return "拿不到日志" }
+        if !isConnected {
+            var parts: [String] = []
+            if let lastFailureRecord {
+                parts.append("上次启动/断开记录：\n\(lastFailureRecord)")
+            }
+            if let lastError, lastFailureRecord?.contains(lastError) != true {
+                parts.append(lastError)
+            }
+            return parts.isEmpty
+                ? "暂无失败记录。连接失败后这里会显示扩展透传的真实原因和最近启动日志。"
+                : parts.joined(separator: "\n\n")
+        }
+        var sections: [String] = []
+        if let appData = await sendCommand(["cmd": "appLogs"]),
+           let root = try? JSONSerialization.jsonObject(with: appData) as? [String: Any],
+           let text = root["logs"] as? String, !text.isEmpty {
+            sections.append("== 启动日志 ==\n\(text)")
+        }
+        guard let data = await sendCommand(["cmd": "logs"]) else {
+            return sections.isEmpty ? "拿不到日志" : sections.joined(separator: "\n\n")
+        }
         // ClashRecentLogsJSON 可能是数组、{"logs":[...]} 或纯文本，逐个容错
         if let list = try? JSONSerialization.jsonObject(with: data) as? [String] {
-            return list.joined(separator: "\n")
+            sections.append("== 内核日志 ==\n" + list.joined(separator: "\n"))
+            return sections.joined(separator: "\n\n")
         }
         if let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            if let list = root["logs"] as? [String] { return list.joined(separator: "\n") }
-            if let list = root["logs"] as? [[String: Any]] {
-                return list.compactMap { $0["payload"] as? String ?? $0["message"] as? String }
-                    .joined(separator: "\n")
+            if let list = root["logs"] as? [String] {
+                sections.append("== 内核日志 ==\n" + list.joined(separator: "\n"))
+                return sections.joined(separator: "\n\n")
             }
-            if let text = root["logs"] as? String { return text }
+            if let list = root["logs"] as? [[String: Any]] {
+                sections.append("== 内核日志 ==\n" + list.compactMap {
+                    $0["payload"] as? String ?? $0["message"] as? String
+                }.joined(separator: "\n"))
+                return sections.joined(separator: "\n\n")
+            }
+            if let text = root["logs"] as? String {
+                sections.append("== 内核日志 ==\n\(text)")
+                return sections.joined(separator: "\n\n")
+            }
         }
-        return String(data: data, encoding: .utf8) ?? "日志解码失败"
+        sections.append("== 内核日志 ==\n" + (String(data: data, encoding: .utf8) ?? "日志解码失败"))
+        return sections.joined(separator: "\n\n")
     }
 
     // MARK: - 轮询流量/模式
