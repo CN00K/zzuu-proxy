@@ -8,6 +8,8 @@ final class TunnelManager: ObservableObject {
     @Published private(set) var mode: ProxyMode = .rule
     @Published private(set) var proxies = ProxiesSnapshot()
     @Published private(set) var traffic = TrafficSnapshot()
+    @Published private(set) var uploadHistory: [Int64] = []
+    @Published private(set) var downloadHistory: [Int64] = []
     @Published var lastError: String?
     /// 上次隧道断开/启动失败记录（落盘 UserDefaults，未连接时日志页也能看）
     @Published private(set) var lastFailureRecord: String? =
@@ -187,6 +189,8 @@ final class TunnelManager: ObservableObject {
             pollTask = nil
             if newStatus == .disconnected || newStatus == .invalid {
                 traffic = TrafficSnapshot()
+                uploadHistory = []
+                downloadHistory = []
                 connectedSince = nil
                 if let connection = manager?.connection {
                     connection.fetchLastDisconnectError { [weak self] error in
@@ -566,6 +570,8 @@ final class TunnelManager: ObservableObject {
         if upTotal > 0 || downTotal > 0 {
             lastTotals = (upTotal, downTotal, now)
         }
+        uploadHistory = Array((uploadHistory + [max(upRate, 0)]).suffix(30))
+        downloadHistory = Array((downloadHistory + [max(downRate, 0)]).suffix(30))
         traffic = TrafficSnapshot(uploadTotal: upTotal, downloadTotal: downTotal,
                                   uploadRate: max(upRate, 0), downloadRate: max(downRate, 0),
                                   connections: Int(value(["connections"])))

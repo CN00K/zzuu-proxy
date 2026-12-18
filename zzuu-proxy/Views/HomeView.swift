@@ -16,7 +16,7 @@ struct HomeView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
-                    EditorialHeader(section: "HOME", number: "01", title: "首页")
+                    homeHeader
                     pastelPanel
                     rateCard
                     modeSection
@@ -43,6 +43,68 @@ struct HomeView: View {
         }
     }
 
+
+    // MARK: - 页眉（对齐定版预览）
+
+    private var appVersion: String {
+        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+        return "V\(v)"
+    }
+
+    private var homeHeader: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 14) {
+                Text("ZZUU-PROXY  /  HOME")
+                    .font(.caption.monospaced()).tracking(2)
+                    .foregroundStyle(Theme.foreground(scheme))
+                Text("01")
+                    .font(.title3.monospaced().weight(.bold))
+                    .foregroundStyle(Theme.accentRed)
+                Spacer()
+                Text(appVersion)
+                    .font(.caption.monospaced()).tracking(1)
+                    .foregroundStyle(.secondary)
+                RoundedRectangle(cornerRadius: 3)
+                    .stroke(Theme.foreground(scheme).opacity(0.7), lineWidth: 1.2)
+                    .frame(width: 15, height: 15)
+            }
+            Rectangle().fill(Theme.foreground(scheme).opacity(0.85)).frame(height: 1)
+            HStack(alignment: .bottom, spacing: 12) {
+                Text("首页")
+                    .font(.system(size: 44, weight: .bold))
+                    .foregroundStyle(Theme.foreground(scheme))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("PROXY CLIENT")
+                    Text("HOME OVERVIEW")
+                }
+                .font(.caption2.monospaced()).tracking(1.5)
+                .foregroundStyle(.secondary)
+                .padding(.bottom, 8)
+                Spacer()
+                VStack(alignment: .trailing, spacing: 2) {
+                    HStack(spacing: 5) {
+                        Circle().fill(tunnel.isConnected ? Theme.accentRed : Color.secondary)
+                            .frame(width: 6, height: 6)
+                        Text(tunnel.isConnected ? "稳定运行中" : "未连接")
+                            .font(.caption.weight(.semibold))
+                    }
+                    if tunnel.isConnected, let since = tunnel.connectedSince {
+                        TimelineView(.periodic(from: .now, by: 1)) { _ in
+                            Text("UPTIME \(uptimeText(since))")
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Text("UPTIME --:--:--")
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.bottom, 8)
+            }
+        }
+    }
+
     // MARK: - 粉彩面板
 
     /// 展示快照：连接以内核为准，未连接用本地解析（当前节点照常显示）
@@ -65,14 +127,46 @@ struct HomeView: View {
         effective.snapshot.nodes[currentNodeName]?.delay
     }
 
+
+    private var regionCode: String? { RegionParser.code(forNodeName: currentNodeName) }
+    private var regionLabel: String {
+        let names = ["sg": "SINGAPORE", "hk": "HONG KONG", "tw": "TAIWAN", "jp": "JAPAN",
+                     "us": "UNITED STATES", "kr": "KOREA", "gb": "UNITED KINGDOM",
+                     "de": "GERMANY", "fr": "FRANCE", "ca": "CANADA", "au": "AUSTRALIA",
+                     "cn": "CHINA", "in": "INDIA", "nl": "NETHERLANDS", "tr": "TURKEY",
+                     "ru": "RUSSIA", "th": "THAILAND", "vn": "VIETNAM", "my": "MALAYSIA",
+                     "id": "INDONESIA", "ph": "PHILIPPINES", "ae": "UAE", "br": "BRAZIL"]
+        if let code = regionCode, let name = names[code] {
+            return "\(name)  /  \(code.uppercased())-01"
+        }
+        return "ZZUU-PROXY  /  NODE"
+    }
+    private var regionShort: String {
+        if let code = regionCode { return "\(code.uppercased()) NODE · LOW LATENCY" }
+        return "ZZUU NODE · LOW LATENCY"
+    }
+    private var coordinateLabel: String {
+        let coords = ["sg": "01.3521° N\n103.8198° E", "hk": "22.3193° N\n114.1694° E",
+                      "tw": "25.0330° N\n121.5654° E", "jp": "35.6762° N\n139.6503° E",
+                      "us": "37.7749° N\n122.4194° W", "kr": "37.5665° N\n126.9780° E",
+                      "gb": "51.5074° N\n0.1278° W", "de": "52.5200° N\n13.4050° E",
+                      "au": "33.8688° S\n151.2093° E", "cn": "31.2304° N\n121.4737° E"]
+        if let code = regionCode, let text = coords[code] { return text }
+        return "ZZUU-PROXY\nNODE"
+    }
+    private var protocolLabel: String {
+        if let type = effective.snapshot.nodes[currentNodeName]?.type, !type.isEmpty {
+            return "\(type.uppercased()) · ENCRYPTED"
+        }
+        return "ENCRYPTED"
+    }
+
     private var pastelPanel: some View {
         ZStack(alignment: .topLeading) {
             Pastel.gradient
-            GridPaper()
-            // 点阵地球：小尺寸靠右上裁切，只作装饰不压文字
+            GridPaper(lineColor: .white.opacity(0.22), spacing: 26)
+            // 点阵世界地图：铺满右半、裁到右边缘，左淡不压节点名
             DotMatrixGlobe()
-                .frame(width: 150, height: 150)
-                .offset(x: 205, y: -48)
                 .allowsHitTesting(false)
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 8) {
@@ -85,12 +179,13 @@ struct HomeView: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
                     .background(.white.opacity(0.85), in: Capsule())
-                    if tunnel.isConnected, let since = tunnel.connectedSince {
-                        Text("UPTIME \(uptimeText(since))")
-                            .font(.caption2.monospaced())
-                            .tracking(1)
-                            .foregroundStyle(Theme.ink.opacity(0.6))
-                    }
+                    Text(protocolLabel)
+                        .font(.caption2.monospaced())
+                        .tracking(1)
+                        .foregroundStyle(Theme.ink.opacity(0.75))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(.white.opacity(0.45), in: Capsule())
                     Spacer()
                 }
                 .foregroundStyle(Theme.ink)
@@ -110,12 +205,19 @@ struct HomeView: View {
                                 .minimumScaleFactor(0.55)
                                 .truncationMode(.tail)
                             Image(systemName: "arrow.up.right")
-                                .font(.headline.weight(.bold))
+                                .font(.caption.weight(.bold))
                                 .foregroundStyle(Theme.accentRed)
+                                .frame(width: 26, height: 26)
+                                .background(.white.opacity(0.85), in: Circle())
                         }
-                        Text(nodeSubtitle)
-                            .font(.subheadline.monospacedDigit())
-                            .foregroundStyle(Theme.ink.opacity(0.7))
+                        HStack(spacing: 6) {
+                            Image(systemName: "cellularbars")
+                                .font(.caption)
+                                .foregroundStyle(Theme.accentRed)
+                            Text(nodeSubtitle)
+                                .font(.subheadline.monospacedDigit())
+                                .foregroundStyle(Theme.ink.opacity(0.75))
+                        }
                     }
                     .foregroundStyle(Theme.ink)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -139,6 +241,37 @@ struct HomeView: View {
                 .disabled(busy || store.selected == nil)
             }
             .padding(18)
+            .padding(.top, 34)
+            .frame(minHeight: 330, alignment: .topLeading)
+            // 四角微字（装饰，地区动态）
+            VStack {
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(regionLabel)
+                        Text("+")
+                    }
+                    Spacer()
+                    Text("+")
+                }
+                Spacer()
+                HStack(alignment: .bottom) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(regionShort)
+                        Text("+")
+                    }
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 8) {
+                        Text(coordinateLabel)
+                            .multilineTextAlignment(.trailing)
+                        Text("+")
+                    }
+                }
+            }
+            .font(.caption2.monospaced())
+            .tracking(1)
+            .foregroundStyle(Theme.ink.opacity(0.65))
+            .padding(14)
+            .allowsHitTesting(false)
         }
         .clipShape(RoundedRectangle(cornerRadius: 36, style: .continuous))
         .overlay(
@@ -183,42 +316,71 @@ struct HomeView: View {
     private var rateCard: some View {
         PaperCard {
             HStack(spacing: 0) {
-                rateColumn(label: "上传 UP", icon: "arrow.up",
-                           value: Format.rate(tunnel.traffic.uploadRate))
+                rateColumn(label: "上传 UPLOAD", icon: "arrow.up",
+                           value: Format.rate(tunnel.traffic.uploadRate),
+                           history: tunnel.uploadHistory)
                 dividerV
-                rateColumn(label: "下载 DOWN", icon: "arrow.down",
-                           value: Format.rate(tunnel.traffic.downloadRate))
+                rateColumn(label: "下载 DOWNLOAD", icon: "arrow.down",
+                           value: Format.rate(tunnel.traffic.downloadRate),
+                           history: tunnel.downloadHistory)
                 dividerV
-                rateColumn(label: "连接 CONN", icon: "point.3.connected.trianglepath.dotted",
-                           value: "\(tunnel.traffic.connections)")
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("连接 CONNECTIONS")
+                        .font(.system(size: 9).monospaced())
+                        .tracking(0.5)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1).minimumScaleFactor(0.7)
+                    HStack(spacing: 5) {
+                        Image(systemName: "point.3.connected.trianglepath.dotted")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.foreground(scheme))
+                        Text("连接")
+                            .font(.subheadline.weight(.semibold))
+                        Text("\(tunnel.traffic.connections)")
+                            .font(.title2.weight(.bold).monospacedDigit())
+                    }
+                    .foregroundStyle(Theme.foreground(scheme))
+                    .lineLimit(1).minimumScaleFactor(0.7)
+                    Text("ACTIVE")
+                        .font(.caption2.monospaced()).tracking(1)
+                        .foregroundStyle(.secondary)
+                        .frame(height: 22, alignment: .topLeading)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }
 
     private var dividerV: some View {
         Rectangle().fill(Theme.hairline(scheme))
-            .frame(width: 0.8, height: 44)
-            .padding(.horizontal, 12)
+            .frame(width: 0.8, height: 64)
+            .padding(.horizontal, 10)
     }
 
-    private func rateColumn(label: String, icon: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+    private func rateColumn(label: String, icon: String, value: String,
+                            history: [Int64]) -> some View {
+        // 数字与单位拆开：数字大、单位小（对齐预览）
+        let parts = value.split(separator: " ", maxSplits: 1).map(String.init)
+        return VStack(alignment: .leading, spacing: 6) {
             Text(label)
-                .font(.caption2.monospaced())
-                .tracking(1)
+                .font(.system(size: 9).monospaced())
+                .tracking(0.5)
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-            HStack(spacing: 5) {
+                .lineLimit(1).minimumScaleFactor(0.7)
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Image(systemName: icon)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Theme.accentRed)
-                Text(value)
-                    .font(.title3.weight(.bold).monospacedDigit())
-                    .foregroundStyle(Theme.foreground(scheme))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
+                Text(parts.first ?? value)
+                    .font(.title2.weight(.bold).monospacedDigit())
+                if parts.count > 1 {
+                    Text(parts[1]).font(.caption.monospaced())
+                }
             }
+            .foregroundStyle(Theme.foreground(scheme))
+            .lineLimit(1).minimumScaleFactor(0.7)
+            Sparkline(values: history)
+                .frame(height: 22)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -226,16 +388,32 @@ struct HomeView: View {
     // MARK: - 模式
 
     private var modeSection: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 4) {
             ForEach(ProxyMode.allCases) { mode in
-                Button(mode.title) {
+                Button {
                     Task { await tunnel.setMode(mode) }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(mode.title)
+                        if mode == .rule {
+                            Text("::").font(.caption.monospaced())
+                        }
+                    }
+                    .font(.headline.weight(.medium))
+                    .frame(maxWidth: .infinity, minHeight: 50)
+                    .foregroundStyle(tunnel.mode == mode
+                                     ? Theme.background(scheme)
+                                     : Theme.foreground(scheme))
+                    .background(tunnel.mode == mode
+                                ? Theme.foreground(scheme) : Color.clear,
+                                in: Capsule())
                 }
-                .buttonStyle(PaperCapsuleButtonStyle(
-                    primary: tunnel.mode == mode, large: true, fillWidth: true))
-                .frame(maxWidth: .infinity)
+                .buttonStyle(.plain)
             }
         }
+        .padding(4)
+        .background(Theme.card(scheme), in: Capsule())
+        .overlay(Capsule().stroke(Theme.hairline(scheme), lineWidth: 0.8))
     }
 
     // MARK: - 当前订阅卡（余量/到期/刷新）
@@ -243,7 +421,18 @@ struct HomeView: View {
     private func profileCard(_ profile: Subscription) -> some View {
         PaperCard {
             VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .firstTextBaseline) {
+                HStack(alignment: .center, spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Theme.ink)
+                            .frame(width: 42, height: 42)
+                        Text(String(profile.name.prefix(1)))
+                            .font(.headline.weight(.bold))
+                            .foregroundStyle(.white)
+                        Circle().fill(Theme.accentRed)
+                            .frame(width: 7, height: 7)
+                            .offset(x: 15, y: 15)
+                    }
                     Text(profile.name).font(.headline)
                         .foregroundStyle(Theme.foreground(scheme))
                     Circle().fill(Theme.accentRed).frame(width: 7, height: 7)
@@ -278,7 +467,7 @@ struct HomeView: View {
                                 .frame(width: geo.size.width * usedFraction(profile))
                         }
                     }
-                    .frame(height: 5)
+                    .frame(height: 6)
                     HStack {
                         Text("已用 \(Format.bytes(profile.usedBytes))")
                         Spacer()
@@ -330,6 +519,31 @@ struct HomeView: View {
         } else if let profile = store.selected {
             await tunnel.start(subscription: profile, settings: settingsStore.settings,
                                selections: store.savedSelections(profileID: profile.id))
+        }
+    }
+}
+
+/// 迷你折线（真实速率历史采样）
+struct Sparkline: View {
+    @Environment(\.colorScheme) private var scheme
+    let values: [Int64]
+    var body: some View {
+        Canvas { context, size in
+            let data = values.count >= 2 ? values : [0, 0]
+            let peak = max(data.max() ?? 1, 1)
+            var path = Path()
+            for (index, value) in data.enumerated() {
+                let x = size.width * CGFloat(index) / CGFloat(data.count - 1)
+                let y = size.height - 2 - (size.height - 6) * CGFloat(value) / CGFloat(peak)
+                if index == 0 { path.move(to: CGPoint(x: x, y: y)) }
+                else { path.addLine(to: CGPoint(x: x, y: y)) }
+            }
+            context.stroke(path, with: .color(Theme.accentRed.opacity(0.85)), lineWidth: 1.4)
+            var fill = path
+            fill.addLine(to: CGPoint(x: size.width, y: size.height))
+            fill.addLine(to: CGPoint(x: 0, y: size.height))
+            fill.closeSubpath()
+            context.fill(fill, with: .color(Theme.accentRed.opacity(0.10)))
         }
     }
 }

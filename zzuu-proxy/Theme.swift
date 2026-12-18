@@ -151,37 +151,82 @@ struct GlassCard<Content: View>: View {
 
 // MARK: - 点阵母题与细网格（自有绘制）
 
-/// 点阵地球：规则点阵落在圆内，点径随经线带变化，右下一点红橙。
+/// 点阵世界地图（粗粒度陆地掩码自备数据）：深蓝紫点、椭圆裁切成地球感，
+/// 左淡右实。铺满面板右半并裁到右边缘，与定版预览一致。
 struct DotMatrixGlobe: View {
-    var dotColor: Color = Theme.ink
+    private static let mask: [String] = [
+        "                                     ####",
+        "                                   #######                                #",
+        "                                  ########                            #########",
+        "           #####                 #########              #         #########################",
+        "    #####################        ######                 #######################################",
+        "    ######################       ####                   ######################################",
+        "    ##### #################                           #######################################",
+        "            ################                      ## #######################################",
+        "              ###############                  # #########################################",
+        "              #################                 ######################################",
+        "               #################               #######################################",
+        "               ###############                ###  ###################################",
+        "               #############                  ##    ################################ #",
+        "                ############                    ###       ######################    #",
+        "                 ##########                   #######      #####################",
+        "                  #####   #                  ############   ####################",
+        "                  ####                      ##############  ##  ################",
+        "                   ###                      ##############  ####  ############",
+        "                     ####                   ##############  ###    ###   ####",
+        "                       ##                  ################ ##      #    ####",
+        "                         #                  ################ #      #     ###",
+        "                           #####            #################       #     ##",
+        "                           #######                ###########",
+        "                           ########               ##########",
+        "                           #########              #########",
+        "                           ##########              ########                       #####",
+        "                           ############            ########                   ## #",
+        "                            ##########             ########                        #",
+        "                            ##########              ######                       ### #",
+        "                             ########               ######                      #######",
+        "                             ########               ######                    ##########",
+        "                             ######                 #####                     ###########",
+        "                             ######                 ####                      ###########",
+        "                             #####                   ###                       ##  #####",
+        "                             ####                                                    ###",
+        "                             ###",
+        "                             ##",
+        "                            ###",
+        "                            ##",
+        "                             #"
+    ]
     var body: some View {
         Canvas { context, size in
-            let cols = 22
-            let rows = 22
-            let cx = size.width / 2
-            let cy = size.height / 2
-            let radius = min(size.width, size.height) / 2
-            for row in 0..<rows {
-                for col in 0..<cols {
-                    let nx = (Double(col) / Double(cols - 1)) * 2 - 1
-                    let ny = (Double(row) / Double(rows - 1)) * 2 - 1
-                    let d2 = nx * nx + ny * ny
-                    guard d2 <= 1 else { continue }
-                    let band = 0.55 + 0.45 * cos(nx * .pi / 2)
-                    let edge = 1 - d2 * 0.35
-                    let r = max(0.8, radius / Double(cols) * 0.62 * band * edge)
-                    let x = cx + nx * radius
-                    let y = cy + ny * radius
-                    let rect = CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2)
+            let rows = Self.mask
+            let cols = 96
+            let cellW = size.width / CGFloat(cols)
+            let cellH = size.height / CGFloat(rows.count)
+            let cx = size.width * 0.70
+            let cy = size.height * 0.44
+            let rx = size.width * 0.46
+            let ry = size.height * 0.58
+            for (r, row) in rows.enumerated() {
+                for (c, ch) in row.enumerated() where ch == "#" {
+                    let x = (CGFloat(c) + 0.5) * cellW
+                    let y = (CGFloat(r) + 0.5) * cellH
+                    let nx = (x - cx) / rx
+                    let ny = (y - cy) / ry
+                    guard nx * nx + ny * ny <= 1 else { continue }
+                    let fade = min(max((x / size.width - 0.28) / 0.45, 0), 1)
+                    let alpha = 0.08 + 0.72 * fade
+                    let radius = max(0.7, min(cellW, cellH) * 0.30)
+                    let rect = CGRect(x: x - radius, y: y - radius,
+                                      width: radius * 2, height: radius * 2)
                     context.fill(Path(ellipseIn: rect),
-                                 with: .color(dotColor.opacity(0.10 + 0.26 * band)))
+                                 with: .color(Color(red: 0.16, green: 0.18, blue: 0.55)
+                                    .opacity(alpha)))
                 }
             }
-            let mx = cx + radius * 0.52
-            let my = cy + radius * 0.38
-            let mr = max(3.0, radius * 0.045)
-            context.fill(Path(ellipseIn: CGRect(x: mx - mr, y: my - mr,
-                                                width: mr * 2, height: mr * 2)),
+            // 红橙定位点（东南亚一带）
+            let mx = size.width * 0.845
+            let my = size.height * 0.56
+            context.fill(Path(ellipseIn: CGRect(x: mx - 4, y: my - 4, width: 8, height: 8)),
                          with: .color(Theme.accentRed))
         }
     }
@@ -215,9 +260,10 @@ struct GridPaper: View {
 enum Pastel {
     static let gradient = LinearGradient(
         colors: [
-            Color(red: 0.66, green: 0.78, blue: 0.94),
-            Color(red: 0.95, green: 0.78, blue: 0.85),
-            Color(red: 0.80, green: 0.75, blue: 0.95),
+            Color(red: 0.62, green: 0.76, blue: 0.95),
+            Color(red: 0.72, green: 0.72, blue: 0.96),
+            Color(red: 0.94, green: 0.76, blue: 0.86),
+            Color(red: 0.96, green: 0.82, blue: 0.82),
         ],
         startPoint: .topLeading, endPoint: .bottomTrailing)
 }
