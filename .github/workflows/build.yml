@@ -1,0 +1,152 @@
+name: Build unsigned IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+  # 与 Clash-Client Dependencies.lock.json 固定提交一致
+  KERNEL_REVISION: c00c820731bd5b39a1db77e064e0398fd0ff15fe
+  ADAPTER_REVISION: 9ba5c2724b68c753d57496c1036f4dfb1587e482
+  GOMOBILE_VERSION: v0.1.13
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Toolchain
+        run: |
+          mkdir -p build-logs
+          sw_vers | tee build-logs/01-toolchain.log
+          xcodebuild -version | tee -a build-logs/01-toolchain.log
+          go version | tee -a build-logs/01-toolchain.log
+
+      - name: Cache kernel SDK
+        id: kernel-cache
+        uses: actions/cache@v4
+        with:
+          path: Vendor/Clash.xcframework
+          key: clash-xcframework-${{ env.KERNEL_REVISION }}-${{ env.GOMOBILE_VERSION }}
+
+      # 内核 SDK 自编：ProjectClash 官方路子就是克隆固定提交 make lib_apple，
+      # release 资产与固定提交不一定对应，自编可复现且能核 provenance。
+      - name: Build kernel SDK (mihomo xcframework)
+        if: steps.kernel-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          git clone https://github.com/ProjectClash/Clash.git .build/kernel
+          git -C .build/kernel fetch origin "$KERNEL_REVISION"
+          git -C .build/kernel checkout --detach "$KERNEL_REVISION"
+          export GOBIN="$PWD/.build/bin"
+          export PATH="$GOBIN:$PATH"
+          go install "github.com/sagernet/gomobile/cmd/gomobile@$GOMOBILE_VERSION"
+          go install "github.com/sagernet/gomobile/cmd/gobind@$GOMOBILE_VERSION"
+          make -C .build/kernel lib_apple 2>&1 | tee build-logs/02-kernel.log
+          mkdir -p Vendor
+          ditto .build/kernel/Clash.xcframework Vendor/Clash.xcframework
+          ls Vendor/Clash.xcframework
+
+      - name: Prepare Clash-Adapter sources
+        run: |
+          set -euo pipefail
+          git clone https://github.com/ProjectClash/Clash-Adapter.git .build/adapter
+          git -C .build/adapter fetch origin "$ADAPTER_REVISION"
+          git -C .build/adapter checkout --detach "$ADAPTER_REVISION"
+          mkdir -p Vendor/ClashAdapter
+          cp .build/adapter/Sources/ClashAdapter/*.swift Vendor/ClashAdapter/
+          cp .build/adapter/LICENSE Vendor/ClashAdapter/LICENSE
+          ls -la Vendor/ClashAdapter Vendor/Clash.xcframework
+
+      # 图标以 .b64 文本形式入仓（推送通道只收 UTF-8），构建前解回 PNG
+      - name: Decode app icon
+        run: |
+          set -euo pipefail
+          base64 -D -i zzuu-proxy/Assets.xcassets/AppIcon.appiconset/icon-1024.png.b64 \
+            -o zzuu-proxy/Assets.xcassets/AppIcon.appiconset/icon-1024.png
+          file zzuu-proxy/Assets.xcassets/AppIcon.appiconset/icon-1024.png
+
+      - name: Generate project (xcodegen)
+        run: |
+          set -euo pipefail
+          brew install xcodegen
+          xcodegen generate 2>&1 | tee build-logs/03-xcodegen.log
+          xcodebuild -list -project zzuu-proxy.xcodeproj | tee -a build-logs/03-xcodegen.log
+
+      - name: Build app (unsigned)
+        timeout-minutes: 60
+        run: |
+          set -euo pipefail
+          xcodebuild -project zzuu-proxy.xcodeproj \
+            -scheme zzuu-proxy \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            -skipPackagePluginValidation \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            2>&1 | tee build-logs/04-xcodebuild.log
+          mkdir -p build/iphoneos
+          cp -R build/DerivedData/Build/Products/Release-iphoneos/zzuu-proxy.app build/iphoneos/zzuu-proxy.app
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          rm -rf Payload zzuu-proxy-unsigned.ipa
+          mkdir -p Payload
+          ditto build/iphoneos/zzuu-proxy.app Payload/zzuu-proxy.app
+          app=Payload/zzuu-proxy.app
+          appex="$app/PlugIns/PacketTunnel.appex"
+          test -d "$appex"
+          # 未签名构建不保证生成 .xcent；补上标准名供 ESign 等重签工具识别 entitlements，
+          # 原名 .entitlements 一并放，双保险。
+          [ -f "$app/archived-expanded-entitlements.xcent" ] || cp zzuu-proxy/zzuu-proxy.entitlements "$app/archived-expanded-entitlements.xcent"
+          [ -f "$appex/archived-expanded-entitlements.xcent" ] || cp PacketTunnel/PacketTunnel.entitlements "$appex/archived-expanded-entitlements.xcent"
+          cp zzuu-proxy/zzuu-proxy.entitlements "$app/zzuu-proxy.entitlements"
+          cp PacketTunnel/PacketTunnel.entitlements "$appex/PacketTunnel.entitlements"
+          grep -q packet-tunnel-provider "$app/archived-expanded-entitlements.xcent"
+          grep -q packet-tunnel-provider "$appex/archived-expanded-entitlements.xcent"
+          find Payload -name .DS_Store -delete || true
+          zip -r -y -X zzuu-proxy-unsigned.ipa Payload 2>&1 | tee build-logs/05-package.log
+          ls -lh zzuu-proxy-unsigned.ipa
+          shasum -a 256 zzuu-proxy-unsigned.ipa
+
+      - name: Verify packaged app
+        run: |
+          set -euo pipefail
+          app=Payload/zzuu-proxy.app
+          test -d "$app/PlugIns/PacketTunnel.appex"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/PlugIns/PacketTunnel.appex/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$app/PlugIns/PacketTunnel.appex/Info.plist"
+          xcrun lipo "$app/zzuu-proxy" -verify_arch arm64
+          xcrun lipo "$app/PlugIns/PacketTunnel.appex/PacketTunnel" -verify_arch arm64
+          unzip -l zzuu-proxy-unsigned.ipa | head -40
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: zzuu-proxy-unsigned-ipa
+          path: zzuu-proxy-unsigned.ipa
+          if-no-files-found: error
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zzuu-proxy-build-logs
+          path: build-logs/*.log
+          if-no-files-found: warn

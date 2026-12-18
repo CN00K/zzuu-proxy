@@ -1,0 +1,10 @@
+*.xcodeproj/
+build/
+DerivedData/
+Payload/
+*.ipa
+.DS_Store
+xcuserdata/
+# 内核 SDK 由 CI 下载/构建，不入库
+Vendor/
+*.xcframework/
