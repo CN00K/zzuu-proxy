@@ -16,14 +16,14 @@ struct ZzuuProxyApp: App {
                 .environmentObject(settingsStore)
                 .preferredColorScheme(colorScheme)
                 .task {
-                    await store.autoUpdateIfNeeded(globalHours: settingsStore.settings.autoUpdateHours)
+                    await store.autoUpdateIfNeeded(settings: settingsStore.settings)
                     store.scheduleExpiryNotifications(enabled: settingsStore.settings.notifyExpire)
                 }
-                .onChange(of: scenePhase) { _, phase in
+                .onChange(of: scenePhase) { phase in
                     if phase == .active {
                         Task {
                             await store.autoUpdateIfNeeded(
-                                globalHours: settingsStore.settings.autoUpdateHours)
+                                settings: settingsStore.settings)
                         }
                     }
                 }

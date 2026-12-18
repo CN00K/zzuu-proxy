@@ -66,7 +66,7 @@ struct NodesView: View {
                 }
             }
             .fileImporter(isPresented: $showFileImporter,
-                          allowedContentTypes: [.yamlConfig, .text, .data]) { result in
+                          allowedContentTypes: [.yamlProxyConfig, .text, .data]) { result in
                 Task { await importFile(result) }
             }
             .alert("重命名配置", isPresented: Binding(
@@ -555,5 +555,5 @@ struct ProfileDetailSheet: View {
 }
 
 extension UTType {
-    static var yamlConfig: UTType { UTType(filenameExtension: "yaml") ?? .text }
+    static var yamlProxyConfig: UTType { UTType(filenameExtension: "yaml") ?? .text }
 }

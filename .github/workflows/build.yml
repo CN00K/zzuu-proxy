@@ -47,6 +47,7 @@ jobs:
         with:
           path: Vendor/Clash.xcframework
           key: clash-xcframework-${{ env.KERNEL_REVISION }}-${{ env.GOMOBILE_VERSION }}
+          save-always: true
 
       # 内核 SDK 自编：ProjectClash 官方路子就是克隆固定提交 make lib_apple，
       # release 资产与固定提交不一定对应，自编可复现且能核 provenance。

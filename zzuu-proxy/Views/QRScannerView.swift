@@ -33,7 +33,7 @@ final class ScannerViewController: UIViewController, AVCaptureMetadataOutputObje
         let preview = AVCaptureVideoPreviewLayer(session: session)
         preview.videoGravity = .resizeAspectFill
         preview.frame = view.bounds
-        preview.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        preview.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
         view.layer.addSublayer(preview)
         DispatchQueue.global(qos: .userInitiated).async { [session] in
             session.startRunning()

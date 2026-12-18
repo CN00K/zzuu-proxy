@@ -204,9 +204,22 @@ final class SubscriptionStore: ObservableObject {
         }
     }
 
-    func requestNotificationPermission() async {
-        _ = try? await UNUserNotificationCenter.current()
-            .requestAuthorization(options: [.alert, .badge, .sound])
+    @discardableResult
+    func requestNotificationPermission() async -> Bool {
+        (try? await UNUserNotificationCenter.current()
+            .requestAuthorization(options: [.alert, .badge, .sound])) ?? false
+    }
+
+    func scheduleExpiryNotifications(enabled: Bool) {
+        if enabled {
+            Task { await scheduleExpireNotifications() }
+        } else {
+            let ids = subscriptions.flatMap {
+                ["expire-\($0.id.uuidString)", "traffic-\($0.id.uuidString)"]
+            }
+            UNUserNotificationCenter.current()
+                .removePendingNotificationRequests(withIdentifiers: ids)
+        }
     }
 
     private func scheduleExpireNotifications() async {
