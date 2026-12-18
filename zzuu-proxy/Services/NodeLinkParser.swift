@@ -10,7 +10,7 @@ struct ManualNode: Codable, Identifiable, Equatable {
     var proxyYAML: String
 }
 
-/// 节点分享链接解析器：ss / vmess / vless / trojan / hysteria2(hy2) / tuic。
+/// 节点分享链接解析器：ss / vmess / vless / trojan / hysteria2(hy2) / tuic / anytls。
 ///
 /// - 名称取链接备注（`#name`，vmess 取 JSON 的 `ps`），取不到用服务器主机名。
 /// - 解析不了、缺字段、协议或传输方式不支持时抛 `ParseError` 中文报错，不静默丢字段
@@ -34,7 +34,7 @@ enum NodeLinkParser {
             case .emptyLink:
                 return "链接为空，请粘贴节点分享链接"
             case .unsupportedScheme(let scheme):
-                return "不支持的协议：\(scheme)（支持 ss、vmess、vless、trojan、hysteria2、hy2、tuic）"
+                return "不支持的协议：\(scheme)（支持 ss、vmess、vless、trojan、hysteria2、hy2、tuic、anytls）"
             case .malformed(let detail):
                 return "链接格式不对：\(detail)"
             case .missingField(let field):
@@ -77,6 +77,8 @@ enum NodeLinkParser {
             parsed = try parseHysteria2(rest)
         case "tuic":
             parsed = try parseTUIC(rest)
+        case "anytls":
+            parsed = try parseAnyTLS(rest)
         default:
             throw ParseError.unsupportedScheme(scheme.isEmpty ? "（空）" : scheme)
         }
@@ -727,6 +729,64 @@ enum NodeLinkParser {
                 throw ParseError.malformed("tuic 的 max_open_streams=\(maxStreamsText) 不是正整数")
             }
             fields.append(("max-open-streams", .int(maxStreams)))
+        }
+        return (name, fields)
+    }
+
+    // MARK: - anytls
+
+    /// anytls://password@host:port/?sni=...&insecure=1&alpn=h2#name
+    /// Mihomo 字段：password / sni / alpn / skip-cert-verify /
+    /// client-fingerprint / fingerprint / udp / idle-session-* / min-idle-session。
+    private static func parseAnyTLS(_ rest: String) throws -> (name: String, fields: Fields) {
+        let parts = splitLink(rest)
+        let authority = try parseAuthority(parts.main, allowPortRange: false)
+        let query = parts.query
+        var password: String?
+        if let userinfo = authority.userinfo {
+            password = percentDecode(userinfo)
+        }
+        if password == nil || password?.isEmpty == true {
+            password = query["password"] ?? query["auth"]
+        }
+        guard let password, !password.isEmpty else {
+            throw ParseError.missingField("password（密码）")
+        }
+        let name = resolveName(fragment: parts.fragmentName, preferred: nil, server: authority.host)
+        var fields: Fields = [
+            ("name", .string(name)),
+            ("type", .string("anytls")),
+            ("server", .string(authority.host)),
+            ("port", .int(authority.port)),
+            ("password", .string(password)),
+            ("udp", .bool(try boolQueryValue(query, ["udp"], field: "udp") ?? true)),
+        ]
+        if let sni = queryValue(query, ["sni", "peer", "servername"]) {
+            fields.append(("sni", .string(sni)))
+        }
+        let skipCertVerify = try boolQueryValue(query,
+                                                ["insecure", "allowinsecure", "allow-insecure", "skip-cert-verify"],
+                                                field: "insecure") ?? false
+        fields.append(("skip-cert-verify", .bool(skipCertVerify)))
+        let alpn = alpnList(queryValue(query, ["alpn"]))
+        if !alpn.isEmpty {
+            fields.append(("alpn", .array(alpn.map { YAMLValue.string($0) })))
+        }
+        if let fingerprint = queryValue(query, ["fp", "client-fingerprint", "clientfingerprint"]) {
+            fields.append(("client-fingerprint", .string(fingerprint)))
+        }
+        if let certFingerprint = queryValue(query, ["fingerprint", "pinsha256", "pin-sha256"]) {
+            fields.append(("fingerprint", .string(certFingerprint)))
+        }
+        for (keys, field) in [(["idle-session-check-interval", "idle_session_check_interval"], "idle-session-check-interval"),
+                              (["idle-session-timeout", "idle_session_timeout"], "idle-session-timeout"),
+                              (["min-idle-session", "min_idle_session"], "min-idle-session")] {
+            if let raw = queryValue(query, keys) {
+                guard let value = Int(raw), value >= 0 else {
+                    throw ParseError.malformed("anytls 的 \(field)=\(raw) 不是非负整数")
+                }
+                fields.append((field, .int(value)))
+            }
         }
         return (name, fields)
     }

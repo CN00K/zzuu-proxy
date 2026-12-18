@@ -45,13 +45,24 @@ struct HomeView: View {
 
     // MARK: - 粉彩面板
 
+    /// 展示快照：连接以内核为准，未连接用本地解析（当前节点照常显示）
+    private var effective: (snapshot: ProxiesSnapshot,
+                            endpoints: [String: LocalProxies.Endpoint], isLocal: Bool) {
+        store.effectiveSnapshot(tunnel: tunnel)
+    }
+
     private var currentNodeName: String {
-        tunnel.proxies.globalNow ?? "未连接"
+        if let now = effective.snapshot.globalNow, !now.isEmpty { return now }
+        let groups = effective.snapshot.groups
+        if let group = groups.first(where: { $0.isSelectable }) ?? groups.first,
+           !group.now.isEmpty {
+            return group.now
+        }
+        return store.selected == nil ? "还没有配置" : "未连接"
     }
 
     private var currentDelay: Int? {
-        guard let now = tunnel.proxies.globalNow else { return nil }
-        return tunnel.proxies.nodes[now]?.delay
+        effective.snapshot.nodes[currentNodeName]?.delay
     }
 
     private var pastelPanel: some View {
@@ -84,11 +95,11 @@ struct HomeView: View {
 
                 // 当前节点区：点按/长按快速切换
                 Button {
-                    if tunnel.isConnected { showQuickSwitch = true }
+                    showQuickSwitch = true
                 } label: {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) {
-                            if tunnel.isConnected {
+                            if store.selected != nil {
                                 FlagView(nodeName: currentNodeName, width: 30)
                             }
                             Text(currentNodeName)
@@ -108,7 +119,7 @@ struct HomeView: View {
                 }
                 .buttonStyle(.plain)
                 .onLongPressGesture {
-                    if tunnel.isConnected { showQuickSwitch = true }
+                    showQuickSwitch = true
                 }
 
                 Button {
@@ -134,10 +145,10 @@ struct HomeView: View {
 
     private var nodeSubtitle: String {
         let profile = store.selected?.name ?? "还没有配置"
-        if tunnel.isConnected, let delay = currentDelay, delay > 0 {
+        if let delay = currentDelay, delay > 0 {
             return "\(profile) · \(delay) ms"
         }
-        return profile
+        return tunnel.isConnected ? profile : "\(profile) · 点节点可先选，连接后生效"
     }
 
     private func uptimeText(_ since: Date) -> String {
@@ -299,7 +310,8 @@ struct HomeView: View {
         do {
             try await store.refresh(profile)
             if tunnel.isConnected, let updated = store.selected {
-                _ = await tunnel.reload(subscription: updated, settings: settingsStore.settings)
+                _ = await tunnel.reload(subscription: updated, settings: settingsStore.settings,
+                                        selections: store.savedSelections(profileID: updated.id))
             }
         } catch {
             tunnel.lastError = "刷新失败：\(error.localizedDescription)"
@@ -312,7 +324,8 @@ struct HomeView: View {
         if tunnel.isConnected || tunnel.status == .connecting {
             tunnel.stop()
         } else if let profile = store.selected {
-            await tunnel.start(subscription: profile, settings: settingsStore.settings)
+            await tunnel.start(subscription: profile, settings: settingsStore.settings,
+                               selections: store.savedSelections(profileID: profile.id))
         }
     }
 }
@@ -329,13 +342,18 @@ struct QuickSwitchSheet: View {
     @State private var selectedGroupName: String?
     @State private var testing = false
 
+    private var effective: (snapshot: ProxiesSnapshot,
+                            endpoints: [String: LocalProxies.Endpoint], isLocal: Bool) {
+        store.effectiveSnapshot(tunnel: tunnel)
+    }
+
     private var currentGroup: ProxyGroup? {
+        let groups = effective.snapshot.groups
         if let name = selectedGroupName,
-           let group = tunnel.proxies.groups.first(where: { $0.name == name }) {
+           let group = groups.first(where: { $0.name == name }) {
             return group
         }
-        return tunnel.proxies.groups.first(where: { $0.isSelectable })
-            ?? tunnel.proxies.groups.first
+        return groups.first(where: { $0.isSelectable }) ?? groups.first
     }
 
     var body: some View {
@@ -354,7 +372,7 @@ struct QuickSwitchSheet: View {
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        ForEach(tunnel.proxies.groups) { group in
+                        ForEach(effective.snapshot.groups) { group in
                             Button(group.name) { selectedGroupName = group.name }
                                 .buttonStyle(PaperCapsuleButtonStyle(
                                     primary: currentGroup?.name == group.name, large: false))
@@ -368,12 +386,18 @@ struct QuickSwitchSheet: View {
                         VStack(spacing: 0) {
                             ForEach(filteredMembers(group), id: \.self) { member in
                                 NodeRow(name: member,
-                                        type: tunnel.proxies.nodes[member]?.type,
-                                        delay: tunnel.proxies.nodes[member]?.delay,
+                                        type: effective.snapshot.nodes[member]?.type,
+                                        delay: effective.snapshot.nodes[member]?.delay,
                                         selected: group.now == member) {
                                     guard group.isSelectable else { return }
+                                    if let profile = store.selected {
+                                        store.selectNode(profileID: profile.id,
+                                                         group: group.name, node: member)
+                                    }
                                     Task {
-                                        await tunnel.select(group: group.name, node: member)
+                                        if tunnel.isConnected {
+                                            await tunnel.select(group: group.name, node: member)
+                                        }
                                         dismiss()
                                     }
                                 }
@@ -387,7 +411,7 @@ struct QuickSwitchSheet: View {
                             .stroke(Theme.hairline(scheme), lineWidth: 0.8))
                     }
                 } else {
-                    Text("暂无节点").foregroundStyle(.secondary)
+                    Text(store.selected == nil ? "先添加订阅" : "暂无节点").foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
 
@@ -395,14 +419,22 @@ struct QuickSwitchSheet: View {
                     Button {
                         Task {
                             testing = true
-                            await testAllDelays(tunnel: tunnel, settings: settingsStore.settings)
+                            if tunnel.isConnected {
+                                await testAllDelays(tunnel: tunnel, settings: settingsStore.settings)
+                            } else if let group = currentGroup {
+                                let targets = group.members.compactMap { member in
+                                    effective.endpoints[member].map { (name: member, endpoint: $0) }
+                                }
+                                await tunnel.testAllTCP(endpoints: targets,
+                                                        settings: settingsStore.settings)
+                            }
                             testing = false
                         }
                     } label: {
                         if testing { ProgressView() } else { Label("全部测速", systemImage: "bolt") }
                     }
                     .buttonStyle(PaperCapsuleButtonStyle(primary: true, large: false, fillWidth: true))
-                    .disabled(testing)
+                    .disabled(testing || currentGroup == nil)
                     Button("去节点页") {
                         dismiss()
                         NotificationCenter.default.post(name: .goNodesTab, object: nil)

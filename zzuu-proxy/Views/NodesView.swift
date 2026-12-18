@@ -27,13 +27,19 @@ struct NodesView: View {
     @State private var renameNodeTarget: ManualNode?
     @State private var renameNodeText = ""
 
+    /// 展示快照：连接以内核为准，未连接用本地解析（节点照常显示可选）
+    private var effective: (snapshot: ProxiesSnapshot,
+                            endpoints: [String: LocalProxies.Endpoint], isLocal: Bool) {
+        store.effectiveSnapshot(tunnel: tunnel)
+    }
+
     private var currentGroup: ProxyGroup? {
+        let groups = effective.snapshot.groups
         if let name = selectedGroupName,
-           let group = tunnel.proxies.groups.first(where: { $0.name == name }) {
+           let group = groups.first(where: { $0.name == name }) {
             return group
         }
-        return tunnel.proxies.groups.first(where: { $0.isSelectable })
-            ?? tunnel.proxies.groups.first
+        return groups.first(where: { $0.isSelectable }) ?? groups.first
     }
 
     var body: some View {
@@ -265,7 +271,7 @@ struct NodesView: View {
                     }
                 } else {
                     HStack(spacing: 8) {
-                        TextField("粘贴 ss/vmess/vless/trojan/hy2/tuic 链接", text: $manualText)
+                        TextField("粘贴 ss/vmess/vless/trojan/hy2/tuic/anytls 链接", text: $manualText)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .font(.subheadline.monospaced())
@@ -289,11 +295,11 @@ struct NodesView: View {
         HStack(spacing: 8) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    if tunnel.proxies.groups.isEmpty {
-                        Text(tunnel.isConnected ? "加载分组…" : "连接后显示代理组")
+                    if effective.snapshot.groups.isEmpty {
+                        Text(store.selected == nil ? "先添加订阅" : "这个配置里没有节点")
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
-                    ForEach(tunnel.proxies.groups) { group in
+                    ForEach(effective.snapshot.groups) { group in
                         Button(group.name) { selectedGroupName = group.name }
                             .buttonStyle(PaperCapsuleButtonStyle(
                                 primary: currentGroup?.name == group.name, large: false))
@@ -303,16 +309,31 @@ struct NodesView: View {
                 .padding(.vertical, 2)
             }
             Button {
-                Task {
-                    testingAll = true
-                    await testAllDelays(tunnel: tunnel, settings: settingsStore.settings)
-                    testingAll = false
-                }
+                Task { await testCurrentGroup() }
             } label: {
                 if testingAll { ProgressView() } else { Label("全部测速", systemImage: "bolt") }
             }
             .buttonStyle(PaperCapsuleButtonStyle(primary: true, large: false))
-            .disabled(testingAll || !tunnel.isConnected)
+            .disabled(testingAll || currentGroup == nil)
+        }
+    }
+
+    /// 连接中走内核测速；未连接做 TCP 连通测速（结果标在行上）
+    private func testCurrentGroup() async {
+        testingAll = true
+        defer { testingAll = false }
+        if tunnel.isConnected {
+            await testAllDelays(tunnel: tunnel, settings: settingsStore.settings)
+        } else if let group = currentGroup {
+            let targets = group.members.compactMap { member in
+                effective.endpoints[member].map { (name: member, endpoint: $0) }
+            }
+            if targets.isEmpty {
+                errorText = "这组节点没有可测的服务器地址，连接后用内核测速"
+            } else {
+                errorText = nil
+                await tunnel.testAllTCP(endpoints: targets, settings: settingsStore.settings)
+            }
         }
     }
 
@@ -320,36 +341,62 @@ struct NodesView: View {
 
     private var nodeArea: some View {
         Group {
-            if !tunnel.isConnected {
-                emptyState("未连接，点首页连接后这里出节点")
-            } else if let group = currentGroup {
-                ScrollView {
-                    VStack(spacing: 0) {
-                        ForEach(group.members, id: \.self) { member in
-                            NodeRow(name: member,
-                                    type: tunnel.proxies.nodes[member]?.type,
-                                    delay: tunnel.proxies.nodes[member]?.delay,
-                                    selected: group.now == member) {
-                                guard group.isSelectable else { return }
-                                Task { await tunnel.select(group: group.name, node: member) }
-                            }
-                            Rectangle().fill(Theme.hairline(scheme))
-                                .frame(height: 0.8).padding(.leading, 54)
-                        }
+            if let group = currentGroup {
+                VStack(spacing: 8) {
+                    if effective.isLocal {
+                        Text("未连接也能选节点，连接后生效；测速为 TCP 连通延迟")
+                            .font(.footnote).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 20)
                     }
-                    .background(Theme.card(scheme),
-                                in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .stroke(Theme.hairline(scheme), lineWidth: 0.8))
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 8)
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            ForEach(group.members, id: \.self) { member in
+                                NodeRow(name: member,
+                                        type: effective.snapshot.nodes[member]?.type,
+                                        delay: effective.snapshot.nodes[member]?.delay,
+                                        selected: group.now == member) {
+                                    selectNode(group: group, member: member)
+                                }
+                                Rectangle().fill(Theme.hairline(scheme))
+                                    .frame(height: 0.8).padding(.leading, 54)
+                            }
+                        }
+                        .background(Theme.card(scheme),
+                                    in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .stroke(Theme.hairline(scheme), lineWidth: 0.8))
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 8)
+                    }
+                    .refreshable {
+                        if tunnel.isConnected { await tunnel.refreshProxies() }
+                    }
                 }
-                .refreshable { await tunnel.refreshProxies() }
+            } else if let profile = store.selected,
+                      store.localResult(for: profile).providersOnly {
+                emptyState("这个配置靠 proxy-providers 拉节点，连接后这里出节点")
+            } else if store.selected == nil {
+                emptyState("还没有配置，点上面「添加」导入订阅")
             } else {
-                emptyState("加载节点…")
+                emptyState("这个配置里没有解析到节点，长按配置卡刷新试试")
             }
         }
         .frame(maxHeight: .infinity)
+    }
+
+    private func selectNode(group: ProxyGroup, member: String) {
+        guard group.isSelectable else {
+            errorText = "「\(group.name)」是自动组，不能手动选节点"
+            return
+        }
+        errorText = nil
+        if let profile = store.selected {
+            store.selectNode(profileID: profile.id, group: group.name, node: member)
+        }
+        if tunnel.isConnected {
+            Task { await tunnel.select(group: group.name, node: member) }
+        }
     }
 
     private var manualNodeList: some View {
@@ -360,15 +407,24 @@ struct NodesView: View {
                 Button {
                     Task {
                         testingAll = true
-                        await testAllDelays(tunnel: tunnel, settings: settingsStore.settings,
-                                            names: store.manualNodes.map(\.name))
+                        if tunnel.isConnected {
+                            await testAllDelays(tunnel: tunnel, settings: settingsStore.settings,
+                                                names: store.manualNodes.map(\.name))
+                        } else {
+                            let endpoints = store.localResult(for: store.manualProfile).endpoints
+                            let targets = store.manualNodes.compactMap { node in
+                                endpoints[node.name].map { (name: node.name, endpoint: $0) }
+                            }
+                            await tunnel.testAllTCP(endpoints: targets,
+                                                    settings: settingsStore.settings)
+                        }
                         testingAll = false
                     }
                 } label: {
                     if testingAll { ProgressView() } else { Label("全部测速", systemImage: "bolt") }
                 }
                 .buttonStyle(PaperCapsuleButtonStyle(primary: true, large: false))
-                .disabled(testingAll || !tunnel.isConnected || store.manualNodes.isEmpty)
+                .disabled(testingAll || store.manualNodes.isEmpty)
             }
             .padding(.horizontal, 20)
 
@@ -379,12 +435,17 @@ struct NodesView: View {
                     VStack(spacing: 0) {
                         ForEach(store.manualNodes) { node in
                             NodeRow(name: node.name,
-                                    type: tunnel.proxies.nodes[node.name]?.type,
-                                    delay: tunnel.proxies.nodes[node.name]?.delay,
-                                    selected: tunnel.proxies.groups
+                                    type: effective.snapshot.nodes[node.name]?.type,
+                                    delay: effective.snapshot.nodes[node.name]?.delay,
+                                    selected: effective.snapshot.groups
                                         .first(where: { $0.name == ManualConfig.groupName })?.now == node.name) {
-                                Task {
-                                    await tunnel.select(group: ManualConfig.groupName, node: node.name)
+                                store.selectNode(profileID: ManualConfig.profileID,
+                                                 group: ManualConfig.groupName, node: node.name)
+                                if tunnel.isConnected {
+                                    Task {
+                                        await tunnel.select(group: ManualConfig.groupName,
+                                                            node: node.name)
+                                    }
                                 }
                             }
                             .contextMenu {
@@ -433,7 +494,8 @@ struct NodesView: View {
 
     private func hotSwitchIfConnected() async {
         guard tunnel.isConnected, let profile = store.selected else { return }
-        let ok = await tunnel.reload(subscription: profile, settings: settingsStore.settings)
+        let ok = await tunnel.reload(subscription: profile, settings: settingsStore.settings,
+                                     selections: store.savedSelections(profileID: profile.id))
         errorText = ok ? nil : "热切换失败，断开重连后新配置生效"
     }
 

@@ -1,5 +1,6 @@
 import Foundation
 import NetworkExtension
+import Network
 
 @MainActor
 final class TunnelManager: ObservableObject {
@@ -10,6 +11,8 @@ final class TunnelManager: ObservableObject {
     @Published var lastError: String?
     @Published private(set) var connectedSince: Date?
     @Published private(set) var activeProfileName: String?
+    /// 未连接 TCP 连通测速结果（节点名 -> ms，0 = 不通/超时）
+    @Published private(set) var offlineDelays: [String: Int] = [:]
 
     var isConnected: Bool { status == .connected }
 
@@ -17,6 +20,8 @@ final class TunnelManager: ObservableObject {
     private var controllerPort = 0
     private var controllerSecret = ""
     private var pollTask: Task<Void, Never>?
+    /// 连接前选好的节点，隧道连上后下发内核
+    private var pendingSelections: [String: String] = [:]
 
     private static let tunnelBundleID = "me.zzuu.zzuu-proxy.tunnel"
 
@@ -36,7 +41,8 @@ final class TunnelManager: ObservableObject {
 
     // MARK: - 启停
 
-    func start(subscription: Subscription, settings: AppSettings) async {
+    func start(subscription: Subscription, settings: AppSettings,
+               selections: [String: String] = [:]) async {
         lastError = nil
         do {
             let manager = try await ensureManager()
@@ -69,6 +75,7 @@ final class TunnelManager: ObservableObject {
             try await manager.loadFromPreferences()
             self.manager = manager
             activeProfileName = subscription.name
+            pendingSelections = selections
             try manager.connection.startVPNTunnel()
         } catch {
             lastError = "启动失败：\(error.localizedDescription)"
@@ -81,7 +88,8 @@ final class TunnelManager: ObservableObject {
 
     /// 连接中切换配置：经 provider 消息让扩展 reload 内核，不断隧道。
     /// 返回 false 表示热切换失败，调用方应提示需重连。
-    func reload(subscription: Subscription, settings: AppSettings) async -> Bool {
+    func reload(subscription: Subscription, settings: AppSettings,
+                selections: [String: String] = [:]) async -> Bool {
         guard isConnected else { return false }
         let config = ConfigOverride.apply(
             to: subscription.configYAML,
@@ -92,6 +100,7 @@ final class TunnelManager: ObservableObject {
         }
         activeProfileName = subscription.name
         await refreshProxies()
+        await applySelections(selections)
         return true
     }
 
@@ -124,6 +133,16 @@ final class TunnelManager: ObservableObject {
         if newStatus == .connected {
             if connectedSince == nil { connectedSince = Date() }
             startPolling()
+            if !pendingSelections.isEmpty {
+                let selections = pendingSelections
+                pendingSelections = [:]
+                Task {
+                    // 等内核起来再下发未连接时选好的节点
+                    try? await Task.sleep(nanoseconds: 600_000_000)
+                    await self.refreshProxies()
+                    await self.applySelections(selections)
+                }
+            }
         } else {
             pollTask?.cancel()
             pollTask = nil
@@ -240,6 +259,97 @@ final class TunnelManager: ObservableObject {
         }
         proxies.nodes[node]?.delay = delay
         return delay
+    }
+
+    /// 把未连接时存下的组内选择下发内核（组/节点不存在则跳过）
+    func applySelections(_ selections: [String: String]) async {
+        guard isConnected, !selections.isEmpty else { return }
+        for (group, node) in selections {
+            guard let proxyGroup = proxies.groups.first(where: { $0.name == group }),
+                  proxyGroup.isSelectable, proxyGroup.members.contains(node) else { continue }
+            _ = await sendCommand(["cmd": "select", "group": group, "name": node])
+        }
+        await refreshProxies()
+    }
+
+    // MARK: - 未连接 TCP 连通测速
+
+    /// 对节点服务器做 TCP 连接测速（不经隧道），结果写 offlineDelays
+    func testAllTCP(endpoints: [(name: String, endpoint: LocalProxies.Endpoint)],
+                    settings: AppSettings) async {
+        let limit = max(1, min(settings.delayConcurrency, 32))
+        let timeout = max(1, settings.delayTimeoutSeconds)
+        await withTaskGroup(of: (String, Int).self) { group in
+            var iterator = endpoints.makeIterator()
+            for _ in 0..<limit {
+                guard let item = iterator.next() else { break }
+                group.addTask {
+                    (item.name, await Self.tcpConnectDelay(host: item.endpoint.host,
+                                                           port: item.endpoint.port,
+                                                           timeoutSeconds: timeout) ?? 0)
+                }
+            }
+            for await (name, delay) in group {
+                offlineDelays[name] = delay
+                if let item = iterator.next() {
+                    group.addTask {
+                        (item.name, await Self.tcpConnectDelay(host: item.endpoint.host,
+                                                               port: item.endpoint.port,
+                                                               timeoutSeconds: timeout) ?? 0)
+                    }
+                }
+            }
+        }
+    }
+
+    private static func tcpConnectDelay(host: String, port: Int,
+                                        timeoutSeconds: Int) async -> Int? {
+        guard let nwPort = NWEndpoint.Port(rawValue: UInt16(port)) else { return nil }
+        let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp)
+        let start = Date()
+        return await withCheckedContinuation { continuation in
+            let gate = ResumeGate()
+            let timeoutWork = DispatchWorkItem {
+                if gate.claim() {
+                    connection.cancel()
+                    continuation.resume(returning: nil)
+                }
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(timeoutSeconds),
+                                              execute: timeoutWork)
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    if gate.claim() {
+                        timeoutWork.cancel()
+                        let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
+                        connection.cancel()
+                        continuation.resume(returning: ms)
+                    }
+                case .failed, .cancelled:
+                    if gate.claim() {
+                        timeoutWork.cancel()
+                        continuation.resume(returning: nil)
+                    }
+                default:
+                    break
+                }
+            }
+            connection.start(queue: .global())
+        }
+    }
+
+    /// continuation 只 resume 一次的闸门
+    private final class ResumeGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var claimed = false
+        func claim() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if claimed { return false }
+            claimed = true
+            return true
+        }
     }
 
     func fetchLogs() async -> String {

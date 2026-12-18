@@ -5,6 +5,10 @@ import UserNotifications
 final class SubscriptionStore: ObservableObject {
     @Published private(set) var subscriptions: [Subscription] = []
     @Published private(set) var manualNodes: [ManualNode] = []
+    /// 未连接时选的节点（profileID -> 组名 -> 节点名），连接后下发内核
+    @Published private(set) var selections: [String: [String: String]] = [:]
+    private var localCache: [UUID: (hash: Int, result: LocalProxies.Result)] = [:]
+
     @Published var selectedID: UUID? {
         didSet { UserDefaults.standard.set(selectedID?.uuidString, forKey: "selectedSubscriptionID") }
     }
@@ -41,6 +45,56 @@ final class SubscriptionStore: ObservableObject {
             selectedID = UUID(uuidString: raw)
         }
         if selectedID == nil { selectedID = subscriptions.first?.id }
+        if let data = UserDefaults.standard.data(forKey: "nodeSelections"),
+           let saved = try? JSONDecoder().decode([String: [String: String]].self, from: data) {
+            selections = saved
+        }
+    }
+
+    // MARK: - 节点选择（未连接先存，连接后生效）
+
+    func selectNode(profileID: UUID, group: String, node: String) {
+        selections[profileID.uuidString, default: [:]][group] = node
+        if let data = try? JSONEncoder().encode(selections) {
+            UserDefaults.standard.set(data, forKey: "nodeSelections")
+        }
+    }
+
+    func savedSelections(profileID: UUID) -> [String: String] {
+        selections[profileID.uuidString] ?? [:]
+    }
+
+    /// 本地解析当前配置的节点/组（带缓存）
+    func localResult(for profile: Subscription) -> LocalProxies.Result {
+        let hash = profile.configYAML.hashValue
+        if let cached = localCache[profile.id], cached.hash == hash {
+            return cached.result
+        }
+        let result = LocalProxies.parse(profile.configYAML)
+        localCache[profile.id] = (hash, result)
+        return result
+    }
+
+    /// 展示用快照：连接且内核有数据以内核为准；否则本地解析 + 已存选择 + TCP 测速延迟
+    func effectiveSnapshot(tunnel: TunnelManager)
+        -> (snapshot: ProxiesSnapshot, endpoints: [String: LocalProxies.Endpoint], isLocal: Bool) {
+        guard let profile = selected else { return (ProxiesSnapshot(), [:], true) }
+        let local = localResult(for: profile)
+        if tunnel.isConnected, !tunnel.proxies.groups.isEmpty {
+            return (tunnel.proxies, local.endpoints, false)
+        }
+        var snapshot = local.snapshot
+        let saved = savedSelections(profileID: profile.id)
+        for index in snapshot.groups.indices {
+            if let node = saved[snapshot.groups[index].name],
+               snapshot.groups[index].members.contains(node) {
+                snapshot.groups[index].now = node
+            }
+        }
+        for (name, delay) in tunnel.offlineDelays where snapshot.nodes[name] != nil {
+            snapshot.nodes[name]?.delay = delay
+        }
+        return (snapshot, local.endpoints, true)
     }
 
     private func persist() {
@@ -57,7 +111,9 @@ final class SubscriptionStore: ObservableObject {
 
     // MARK: - 订阅导入/管理
 
-    /// 从订阅链接下载。UA 用 ClashMeta 标识，机场据此返回 Clash YAML 与流量头。
+    /// 从订阅链接下载。UA 用 clash-verge 标识：不少机场面板按 UA 分发格式，
+    /// Clash 系 UA 才返回 Clash YAML + subscription-userinfo，自家 UA 会拿到
+    /// base64 节点列表（那种也能认，见 normalizeSubscriptionContent）。
     @discardableResult
     func importFromURL(_ urlString: String) async throws -> Subscription {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -65,17 +121,19 @@ final class SubscriptionStore: ObservableObject {
             throw StoreError.badURL
         }
         var request = URLRequest(url: url)
-        request.setValue("clash.meta/1.19.35 zzuu-proxy", forHTTPHeaderField: "User-Agent")
+        request.setValue("clash-verge/v2.0.0", forHTTPHeaderField: "User-Agent")
         request.timeoutInterval = 30
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw StoreError.downloadFailed((response as? HTTPURLResponse)?.statusCode ?? -1)
         }
-        guard let yaml = String(data: data, encoding: .utf8), Self.looksLikeClashConfig(yaml) else {
+        guard let text = String(data: data, encoding: .utf8),
+              let yaml = Self.normalizeSubscriptionContent(text) else {
             throw StoreError.notClashConfig
         }
         let info = SubscriptionUserInfo.parse(http.value(forHTTPHeaderField: "subscription-userinfo"))
-        let name = Self.profileTitle(from: http) ?? url.host ?? "订阅"
+        let name = Self.contentDispositionName(from: http)
+            ?? Self.profileTitle(from: http) ?? url.host ?? "订阅"
         return upsert(Subscription(name: name, urlString: trimmed, configYAML: yaml,
                                    upload: info.upload, download: info.download,
                                    total: info.total, expire: info.expire,
@@ -83,14 +141,18 @@ final class SubscriptionStore: ObservableObject {
     }
 
     func importFromFile(name: String, yaml: String) throws {
-        guard Self.looksLikeClashConfig(yaml) else { throw StoreError.notClashConfig }
-        upsert(Subscription(name: name, urlString: nil, configYAML: yaml, kind: .file))
+        guard let normalized = Self.normalizeSubscriptionContent(yaml) else {
+            throw StoreError.notClashConfig
+        }
+        upsert(Subscription(name: name, urlString: nil, configYAML: normalized, kind: .file))
     }
 
     func refresh(_ sub: Subscription) async throws {
         guard let urlString = sub.urlString else { return }
         let updated = try await importFromURL(urlString)
-        if updated.name != sub.name {
+        // 旧名只是域名（旧版没取到文件名）时采用新名；用户改过的名字保留
+        let host = URL(string: urlString)?.host
+        if updated.name != sub.name, sub.name != host {
             rename(id: updated.id, to: sub.name)
         }
     }
@@ -257,6 +319,98 @@ final class SubscriptionStore: ObservableObject {
 
     static func looksLikeClashConfig(_ yaml: String) -> Bool {
         yaml.contains("proxies:") || yaml.contains("proxy-providers:") || yaml.contains("proxy-groups:")
+    }
+
+    /// 订阅内容归一化：Clash YAML 原样；base64 节点列表或明文链接列表
+    /// 解码逐行走手动节点解析，拼成 Clash YAML（节点选择组 + MATCH）。
+    /// 两种格式都认，不依赖机场按 UA 分发的运气。
+    static func normalizeSubscriptionContent(_ text: String) -> String? {
+        if looksLikeClashConfig(text) { return text }
+        var lines = linkLines(in: text)
+        if lines.isEmpty {
+            let compact = text.filter { !$0.isWhitespace }
+            if let data = base64Data(compact),
+               let decoded = String(data: data, encoding: .utf8) {
+                if looksLikeClashConfig(decoded) { return decoded }
+                lines = linkLines(in: decoded)
+            }
+        }
+        guard !lines.isEmpty else { return nil }
+        var nodes: [ManualNode] = []
+        var usedNames: Set<String> = []
+        for line in lines {
+            guard var node = try? NodeLinkParser.parse(line) else { continue }
+            if usedNames.contains(node.name) {
+                var suffix = 2
+                while usedNames.contains("\(node.name) \(suffix)") { suffix += 1 }
+                let newName = "\(node.name) \(suffix)"
+                node.proxyYAML = replacingName(in: node.proxyYAML, with: newName)
+                node.name = newName
+            }
+            usedNames.insert(node.name)
+            nodes.append(node)
+        }
+        guard !nodes.isEmpty else { return nil }
+        var out: [String] = ["proxies:"]
+        out += nodes.map { "  - \($0.proxyYAML)" }
+        out.append("proxy-groups:")
+        out.append("  - name: 节点选择")
+        out.append("    type: select")
+        out.append("    proxies:")
+        out += nodes.map { "      - \"\(escapeYAML($0.name))\"" }
+        out.append("rules:")
+        out.append("  - MATCH,节点选择")
+        return out.joined(separator: "\n")
+    }
+
+    private static func linkLines(in text: String) -> [String] {
+        text.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { $0.contains("://") }
+    }
+
+    private static func base64Data(_ value: String) -> Data? {
+        var normalized = value.replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        while normalized.count % 4 != 0 { normalized += "=" }
+        return Data(base64Encoded: normalized)
+    }
+
+    private static func escapeYAML(_ value: String) -> String {
+        value.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+    }
+
+    /// Content-Disposition 文件名（如「三毛机场」），支持 filename*=UTF-8'' 与 filename=
+    private static func contentDispositionName(from http: HTTPURLResponse) -> String? {
+        guard let header = http.value(forHTTPHeaderField: "Content-Disposition") else {
+            return nil
+        }
+        var filename: String?
+        for part in header.split(separator: ";") {
+            let piece = part.trimmingCharacters(in: .whitespaces)
+            let lower = piece.lowercased()
+            if lower.hasPrefix("filename*=") {
+                var value = String(piece.dropFirst("filename*=".count))
+                    .trimmingCharacters(in: CharacterSet(charactersIn: " \""))
+                // charset'lang'value
+                let segments = value.split(separator: "'", maxSplits: 2,
+                                           omittingEmptySubsequences: false)
+                if segments.count == 3 { value = String(segments[2]) }
+                filename = value.removingPercentEncoding ?? value
+            } else if lower.hasPrefix("filename="), filename == nil {
+                let value = String(piece.dropFirst("filename=".count))
+                    .trimmingCharacters(in: CharacterSet(charactersIn: " \""))
+                filename = value.removingPercentEncoding ?? value
+            }
+        }
+        guard var name = filename?.trimmingCharacters(in: .whitespaces),
+              !name.isEmpty else { return nil }
+        for ext in [".yaml", ".yml", ".txt", ".conf"] where name.lowercased().hasSuffix(ext) {
+            name = String(name.dropLast(ext.count))
+        }
+        name = name.trimmingCharacters(in: .whitespaces)
+        return name.isEmpty ? nil : name
     }
 
     private static func profileTitle(from http: HTTPURLResponse) -> String? {
