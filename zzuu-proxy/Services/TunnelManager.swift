@@ -225,7 +225,7 @@ final class TunnelManager: ObservableObject {
         guard let session = manager?.connection as? NETunnelProviderSession,
               status == .connected || status == .reasserting,
               let data = try? JSONSerialization.data(withJSONObject: command) else { return nil }
-        return await withCheckedContinuation { continuation in
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Data?, Never>) in
             let gate = ResumeGate()
             let timeout = DispatchWorkItem {
                 if gate.claim() { continuation.resume(returning: nil) }
@@ -331,34 +331,36 @@ final class TunnelManager: ObservableObject {
         testProgress = (0, targets.count)
         defer { testProgress = nil }
         let limit = max(1, min(settings.delayConcurrency, 32))
-        await withTaskGroup(of: Void.self) { group in
+        let connected = isConnected
+        await withTaskGroup(of: (String, Int).self) { group in
             var iterator = targets.makeIterator()
             var done = 0
             func enqueue(_ name: String) {
                 group.addTask { [weak self] in
-                    guard let self, !Task.isCancelled else { return }
-                    if self.isConnected {
-                        _ = await self.testDelay(node: name, settings: settings)
+                    guard let self, !Task.isCancelled else { return (name, 0) }
+                    if connected {
+                        let delay = await self.testDelay(node: name, settings: settings)
+                        return (name, delay ?? 0)
                     } else if let endpoint = endpoints[name] {
                         let delay = await Self.tcpConnectDelay(
                             host: endpoint.host, port: endpoint.port,
                             timeoutSeconds: max(1, settings.delayTimeoutSeconds)) ?? 0
-                        self.offlineDelays[name] = delay
-                        self.measuredDelays[name] = delay
-                    } else {
-                        self.measuredDelays[name] = 0
+                        return (name, delay)
                     }
+                    return (name, 0)
                 }
             }
             for _ in 0..<limit {
                 guard let name = iterator.next() else { break }
                 enqueue(name)
             }
-            for await _ in group {
+            for await (name, delay) in group {
+                if !connected { offlineDelays[name] = delay }
+                measuredDelays[name] = delay
                 done += 1
                 testProgress = (done, targets.count)
                 if Task.isCancelled { group.cancelAll(); continue }
-                if let name = iterator.next() { enqueue(name) }
+                if let next = iterator.next() { enqueue(next) }
             }
         }
         if isConnected { await refreshProxies() }
@@ -411,7 +413,7 @@ final class TunnelManager: ObservableObject {
         guard let nwPort = NWEndpoint.Port(rawValue: UInt16(port)) else { return nil }
         let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp)
         let start = Date()
-        return await withCheckedContinuation { continuation in
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Data?, Never>) in
             let gate = ResumeGate()
             let timeoutWork = DispatchWorkItem {
                 if gate.claim() {
