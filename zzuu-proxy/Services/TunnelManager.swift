@@ -54,15 +54,18 @@ final class TunnelManager: ObservableObject {
             let secret = UUID().uuidString
             controllerPort = port
             controllerSecret = secret
-            let config = ConfigOverride.apply(
+            let built = ConfigOverride.applyWithDiagnostic(
                 to: subscription.configYAML,
                 options: .init(controllerPort: port, secret: secret, mode: mode, settings: settings))
+            let config = built.yaml
+            UserDefaults.standard.set(built.diagnostic, forKey: "lastConfigDiagnostic")
 
             let proto = NETunnelProviderProtocol()
             proto.providerBundleIdentifier = Self.tunnelBundleID
             proto.serverAddress = subscription.name
             proto.providerConfiguration = [
                 "configYAML": config,
+                "fallbackYAML": ConfigOverride.fallbackYAML(from: subscription.configYAML),
                 "controllerPort": port,
                 "secret": secret,
                 "profileName": subscription.name,
@@ -389,7 +392,8 @@ final class TunnelManager: ObservableObject {
             .providerBundleIdentifier ?? "（尚无 VPN 配置）"
         let diagnostics = "== 诊断 ==\n\(TunnelIdentifiers.diagnosticText)\n"
             + "当前 VPN 配置 providerBundleIdentifier：\(providerID)\n"
-            + "隧道状态：\(status.rawValue)"
+            + "隧道状态：\(status.rawValue)\n"
+            + (UserDefaults.standard.string(forKey: "lastConfigDiagnostic") ?? "覆写层：尚无记录")
         if !isConnected {
             var parts: [String] = [diagnostics]
             if let lastFailureRecord {

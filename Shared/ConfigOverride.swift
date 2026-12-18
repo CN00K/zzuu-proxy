@@ -43,9 +43,150 @@ enum ConfigOverride {
         return nil
     }
 
+    // MARK: - 输入净化
+
+    /// 订阅原文净化：去 BOM、CRLF 统一、行首 Tab 换空格、去掉文档标记行。
+    /// 这些都是机场面板常见脏数据，Go yaml 解析器对其中几样直接报错。
+    static func sanitize(_ yaml: String) -> String {
+        var text = yaml
+        if text.hasPrefix("\u{FEFF}") { text.removeFirst() }
+        text = text.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        var lines: [String] = []
+        for rawLine in text.components(separatedBy: "\n") {
+            var line = rawLine
+            // 行首 Tab 缩进 -> 每 Tab 两空格（YAML 禁 Tab 缩进）
+            var prefix = ""
+            while line.hasPrefix("\t") || line.hasPrefix(" \t") {
+                if line.hasPrefix("\t") { prefix += "  "; line.removeFirst() }
+                else { prefix += " "; line.removeFirst() }
+            }
+            line = prefix + line
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed == "---" || trimmed == "..." { continue }
+            lines.append(line)
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    // MARK: - 结构自检
+
+    /// 覆写结果结构校验（无 YAML 库的近似检查）：重复顶层键、
+    /// flow 集合括号不配平、顶层坏行、缺 proxies/proxy-groups。
+    /// 返回问题列表，空 = 通过。
+    static func structuralProblems(_ yaml: String) -> [String] {
+        var problems: [String] = []
+        var seenKeys: [String: Int] = [:]
+        var hasProxies = false
+        for (index, line) in yaml.components(separatedBy: "\n").enumerated() {
+            if line.hasPrefix("\t") {
+                problems.append("第 \(index + 1) 行 Tab 缩进")
+            }
+            if let key = topLevelKey(of: line) {
+                if let first = seenKeys[key] {
+                    problems.append("顶层键 \(key) 重复（第 \(first) 行与第 \(index + 1) 行）")
+                } else {
+                    seenKeys[key] = index + 1
+                }
+                if key == "proxies" || key == "proxy-providers" { hasProxies = true }
+            } else if let first = line.first, first != " ", first != "#", first != "-" {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if !trimmed.isEmpty {
+                    problems.append("第 \(index + 1) 行不是合法顶层行：\(trimmed.prefix(40))")
+                }
+            }
+        }
+        if !hasProxies { problems.append("缺 proxies/proxy-providers 顶层键") }
+        if let flow = flowBalanceProblem(yaml) { problems.append(flow) }
+        return problems
+    }
+
+    /// 引号/注释感知的 {} [] 配平扫描
+    private static func flowBalanceProblem(_ yaml: String) -> String? {
+        var stack: [Character] = []
+        var inSingle = false
+        var inDouble = false
+        var previous: Character = "\n"
+        var lineNumber = 1
+        var iterator = yaml.makeIterator()
+        while let ch = iterator.next() {
+            if ch == "\n" { lineNumber += 1; inSingle = false; inDouble = false; previous = ch; continue }
+            if inSingle {
+                if ch == "'" { inSingle = false }
+                previous = ch; continue
+            }
+            if inDouble {
+                if ch == "\\" { _ = iterator.next(); continue }
+                if ch == "\"" { inDouble = false }
+                previous = ch; continue
+            }
+            switch ch {
+            case "'": inSingle = true
+            case "\"": inDouble = true
+            case "#":
+                if previous == " " || previous == "\n" || previous == "\t" {
+                    // 注释到行尾
+                    while let next = iterator.next(), next != "\n" {}
+                    lineNumber += 1
+                    previous = "\n"
+                    continue
+                }
+            case "{", "[":
+                stack.append(ch)
+            case "}", "]":
+                let expected: Character = ch == "}" ? "{" : "["
+                if stack.last == expected {
+                    stack.removeLast()
+                } else {
+                    return "第 \(lineNumber) 行 flow 括号不配平（多余的 \(ch)）"
+                }
+            default:
+                break
+            }
+            previous = ch
+        }
+        if !stack.isEmpty {
+            return "flow 括号未闭合（剩 \(stack.count) 个 \(stack.last!)）"
+        }
+        return nil
+    }
+
     // MARK: - 主入口
 
+    /// 分层覆写 + 自检：完整覆写 -> 校验不过降级极简覆写 -> 还不过回退订阅原文。
+    /// diagnostic 记录走了哪层、为什么，供日志页定位。
+    static func applyWithDiagnostic(to yaml: String, options: Options) -> (yaml: String, diagnostic: String) {
+        let clean = sanitize(yaml)
+        let full = buildOverride(to: clean, options: options, minimal: false)
+        let fullProblems = structuralProblems(full)
+        if fullProblems.isEmpty {
+            return (full, "覆写层：完整覆写，自检通过（\(full.utf8.count) 字节）")
+        }
+        let minimal = buildOverride(to: clean, options: options, minimal: true)
+        let minimalProblems = structuralProblems(minimal)
+        if minimalProblems.isEmpty {
+            return (minimal, "覆写层：完整覆写自检失败[\(fullProblems.joined(separator: "；"))]，已降级极简覆写")
+        }
+        return (clean, "覆写层：覆写自检均失败[完整:\(fullProblems.joined(separator: "；")) 极简:\(minimalProblems.joined(separator: "；"))]，回退订阅原文")
+    }
+
+    /// 兜底配置：订阅原文净化版；无 tun 顶层键时尾部补一行 tun flow。
+    /// 扩展在覆写配置被内核拒绝（parse 错误）时自动重试这份。
+    static func fallbackYAML(from yaml: String) -> String {
+        var clean = sanitize(yaml)
+        let hasTun = parseBlocks(clean).contains { $0.key == "tun" }
+        if !hasTun {
+            if !clean.hasSuffix("\n") { clean += "\n" }
+            clean += "tun: {enable: true, stack: gvisor, auto-route: false, auto-detect-interface: false, dns-hijack: [any:53]}\n"
+        }
+        return clean
+    }
+
     static func apply(to yaml: String, options: Options) -> String {
+        applyWithDiagnostic(to: yaml, options: options).yaml
+    }
+
+    private static func buildOverride(to yaml: String, options: Options, minimal: Bool) -> String {
         let settings = options.settings
         let subscriptionBlocks = parseBlocks(yaml)
         let templateBlocks = parseBlocks(settings.templateYAML)
@@ -68,7 +209,7 @@ enum ConfigOverride {
             for line in sourceRules.lines.dropFirst() {
                 let trimmed = line.trimmingCharacters(in: .whitespaces)
                 if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
-                if !finalHasRuleProviders,
+                if !minimal && !finalHasRuleProviders,
                    let transformed = transformRule(line, needsCNDomain: &needsCNDomain,
                                                    needsCNIP: &needsCNIP) {
                     ruleLines.append(transformed)
@@ -87,12 +228,11 @@ enum ConfigOverride {
 
         // 头部托管键
         var out: [String] = [
-            "# zzuu-proxy 覆写层生成，勿手改",
             "mode: \(options.mode.rawValue)",
             "log-level: \(settings.logLevel)",
             "ipv6: \(settings.ipv6)",
             "external-controller: 127.0.0.1:\(options.controllerPort)",
-            "secret: \(options.secret)",
+            "secret: \"\(options.secret)\"",
             "allow-lan: \(settings.lanEnabled)",
             "mixed-port: \(settings.lanEnabled ? settings.lanPort : 0)",
             "bind-address: \"*\"",
@@ -107,9 +247,11 @@ enum ConfigOverride {
             "  dns-hijack: [any:53]",
         ]
 
-        // DNS：模板 > 设置模式 > 订阅原样；都没有时补 fake-ip
+        // DNS：模板 > 设置模式 > 订阅原样；都没有时补 fake-ip（极简模式不注入，保留订阅 dns）
         let subscriptionHasDNS = subscriptionBlocks.contains { $0.key == "dns" }
-        if !templateKeys.contains("dns") {
+        if minimal {
+            // 不注入 dns/sniffer/rule-providers，订阅块原样保留（见下方块过滤）
+        } else if !templateKeys.contains("dns") {
             if settings.dnsMode == "fake-ip" || settings.dnsMode == "redir-host" {
                 out += dnsBlock(settings: settings)
             } else if !subscriptionHasDNS {
@@ -117,7 +259,7 @@ enum ConfigOverride {
             }
         }
         // Sniffer：模板没有时按开关生成
-        if settings.sniffer && !templateKeys.contains("sniffer") {
+        if !minimal && settings.sniffer && !templateKeys.contains("sniffer") {
             out += [
                 "sniffer:",
                 "  enable: true",
@@ -128,7 +270,7 @@ enum ConfigOverride {
                 "    QUIC: {ports: [443, 8443]}",
             ]
         }
-        if (needsCNDomain || needsCNIP) && !finalHasRuleProviders {
+        if !minimal && (needsCNDomain || needsCNIP) && !finalHasRuleProviders {
             out.append("rule-providers:")
             if needsCNDomain {
                 out.append("  zzuu-cn-domain: {type: http, behavior: domain, format: mrs, url: \"https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.mrs\", path: ./ruleset/zzuu-cn-domain.mrs, interval: 86400}")
@@ -142,8 +284,8 @@ enum ConfigOverride {
         for block in subscriptionBlocks {
             if managedKeys.contains(block.key) || templateKeys.contains(block.key) { continue }
             if block.key == "rules" { continue }
-            if block.key == "dns" && settings.dnsMode != "off" { continue }
-            if block.key == "sniffer" { continue }   // 上面按开关/模板处理
+            if !minimal && block.key == "dns" && settings.dnsMode != "off" { continue }
+            if !minimal && block.key == "sniffer" { continue }   // 上面按开关/模板处理
             out += block.lines
         }
         // 模板块（rules 已单独合并）

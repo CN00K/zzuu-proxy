@@ -39,6 +39,7 @@ enum ProxyIntentRunner {
         proto.serverAddress = profile.name
         proto.providerConfiguration = [
             "configYAML": config,
+            "fallbackYAML": ConfigOverride.fallbackYAML(from: profile.configYAML),
             "controllerPort": port,
             "secret": secret,
             "profileName": profile.name,

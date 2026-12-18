@@ -35,6 +35,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
         core.hideVPNIcon = configuration?["hideVPNIcon"] as? Bool ?? false
         core.allowLan = configuration?["allowLan"] as? Bool ?? false
+        core.fallbackYAML = configuration?["fallbackYAML"] as? String
         do {
             try core.start(yaml: yaml)
         } catch {
@@ -83,6 +84,8 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
     weak var provider: PacketTunnelProvider?
     var hideVPNIcon = false
     var allowLan = false
+    /// 覆写配置被内核拒绝时的兜底（订阅原文净化版）
+    var fallbackYAML: String?
     private(set) var service: ClashBoxService?
     private var bridge: PacketFlowBridge?
     /// 长-lived packetFlow 读包装（与参照工程一致，整个扩展进程只建一个，
@@ -192,7 +195,33 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
         }
         self.service = service
         appendLog("service created, startClassified begin")
+        do {
+            try startService(service, yaml: yaml)
+        } catch {
+            // 覆写配置被拒（多为 YAML parse 错误）：换订阅原文兜底重试一次
+            guard let fallback = fallbackYAML, !fallback.isEmpty, fallback != yaml else {
+                throw error
+            }
+            appendLog("primary config refused (\(error.localizedDescription)); retrying with fallback subscription YAML bytes=\(fallback.utf8.count)")
+            try? service.close()
+            var retryError: NSError?
+            guard let retryService = ClashNewService(self, &retryError) else {
+                appendLog("fallback NewService failed: \(retryError?.localizedDescription ?? "nil")")
+                throw error
+            }
+            self.service = retryService
+            do {
+                try startService(retryService, yaml: fallback)
+                appendLog("fallback config accepted")
+            } catch let fallbackError {
+                throw CoreError.coreRefused(
+                    "覆写配置被拒：\(error.localizedDescription)；订阅原文兜底也被拒：\(fallbackError.localizedDescription)")
+            }
+        }
+        appendLog("tunnel started core=\(ClashVersion()) status=\(self.service?.status() ?? "?")")
+    }
 
+    private func startService(_ service: ClashBoxService, yaml: String) throws {
         let outcome = service.startClassified(yaml)
         guard let outcome else {
             appendLog("startClassified returned nil outcome")
@@ -203,7 +232,6 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
             throw CoreError.coreRefused(outcome.message.isEmpty
                 ? "内核拒绝配置（\(outcome.errorClass)）" : outcome.message)
         }
-        appendLog("tunnel started core=\(ClashVersion()) status=\(service.status())")
     }
 
     func stop() {
