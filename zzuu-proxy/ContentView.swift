@@ -7,6 +7,8 @@ extension Notification.Name {
 struct ContentView: View {
     @Environment(\.colorScheme) private var scheme
     @State private var tab = 0
+    @State private var lastTab = 0
+    @Namespace private var tabPill
 
     private let tabs: [(icon: String, title: String)] = [
         ("house", "首页"),
@@ -14,21 +16,33 @@ struct ContentView: View {
         ("gearshape", "设置"),
     ]
 
+    /// 方向感过渡：向右切页从右滑入，向左反之，带淡入
+    private var pageTransition: AnyTransition {
+        let forward = tab >= lastTab
+        return .asymmetric(
+            insertion: .opacity.combined(with: .offset(x: forward ? 28 : -28)),
+            removal: .opacity.combined(with: .offset(x: forward ? -18 : 18)))
+    }
+
     var body: some View {
         ZStack(alignment: .bottom) {
             Group {
                 switch tab {
-                case 1: NodesView()
-                case 2: SettingsView()
-                default: HomeView()
+                case 1: NodesView().transition(pageTransition)
+                case 2: SettingsView().transition(pageTransition)
+                default: HomeView().transition(pageTransition)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(.spring(response: 0.34, dampingFraction: 0.88), value: tab)
 
             HStack(spacing: 4) {
                 ForEach(tabs.indices, id: \.self) { index in
                     Button {
-                        tab = index
+                        lastTab = tab
+                        withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
+                            tab = index
+                        }
                     } label: {
                         VStack(spacing: 3) {
                             Image(systemName: tabs[index].icon)
@@ -39,8 +53,12 @@ struct ContentView: View {
                                          ? Theme.paper
                                          : Theme.foreground(scheme).opacity(0.65))
                         .frame(width: 76, height: 52)
-                        .background(tab == index ? Theme.ink : Color.clear,
-                                    in: Capsule())
+                        .background {
+                            if tab == index {
+                                Capsule().fill(Theme.ink)
+                                    .matchedGeometryEffect(id: "tabPill", in: tabPill)
+                            }
+                        }
                     }
                     .buttonStyle(.plain)
                 }
@@ -53,7 +71,8 @@ struct ContentView: View {
         }
         .pageBackground()
         .onReceive(NotificationCenter.default.publisher(for: .goNodesTab)) { _ in
-            tab = 1
+            lastTab = tab
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) { tab = 1 }
         }
     }
 }

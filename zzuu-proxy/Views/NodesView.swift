@@ -68,6 +68,7 @@ struct NodesView: View {
             .frame(maxWidth: .infinity)
             .pageBackground()
             .navigationBarHidden(true)
+            .animation(.spring(response: 0.32, dampingFraction: 0.88), value: store.selectedID)
             .sheet(isPresented: $showScanner) {
                 QRScannerView { code in
                     showScanner = false
