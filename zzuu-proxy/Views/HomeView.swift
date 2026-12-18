@@ -69,9 +69,11 @@ struct HomeView: View {
         ZStack(alignment: .topLeading) {
             Pastel.gradient
             GridPaper()
+            // 点阵地球：小尺寸靠右上裁切，只作装饰不压文字
             DotMatrixGlobe()
-                .frame(width: 230, height: 230)
-                .offset(x: 140, y: -30)
+                .frame(width: 150, height: 150)
+                .offset(x: 205, y: -48)
+                .allowsHitTesting(false)
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 8) {
                     HStack(spacing: 6) {
@@ -105,6 +107,8 @@ struct HomeView: View {
                             Text(currentNodeName)
                                 .font(.system(size: 30, weight: .bold))
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.55)
+                                .truncationMode(.tail)
                             Image(systemName: "arrow.up.right")
                                 .font(.headline.weight(.bold))
                                 .foregroundStyle(Theme.accentRed)
@@ -136,7 +140,6 @@ struct HomeView: View {
             }
             .padding(18)
         }
-        .frame(minHeight: 280)
         .clipShape(RoundedRectangle(cornerRadius: 36, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 36, style: .continuous)

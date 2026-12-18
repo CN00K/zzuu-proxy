@@ -156,8 +156,8 @@ struct DotMatrixGlobe: View {
     var dotColor: Color = Theme.ink
     var body: some View {
         Canvas { context, size in
-            let cols = 30
-            let rows = 30
+            let cols = 22
+            let rows = 22
             let cx = size.width / 2
             let cy = size.height / 2
             let radius = min(size.width, size.height) / 2
@@ -174,7 +174,7 @@ struct DotMatrixGlobe: View {
                     let y = cy + ny * radius
                     let rect = CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2)
                     context.fill(Path(ellipseIn: rect),
-                                 with: .color(dotColor.opacity(0.35 + 0.55 * band)))
+                                 with: .color(dotColor.opacity(0.10 + 0.26 * band)))
                 }
             }
             let mx = cx + radius * 0.52
