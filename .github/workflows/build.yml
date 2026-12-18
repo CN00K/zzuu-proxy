@@ -28,6 +28,12 @@ jobs:
         with:
           persist-credentials: false
 
+      # macos-26 runner 默认 PATH 里没有 go（run 1 实测 127），显式装
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+
       - name: Toolchain
         run: |
           mkdir -p build-logs
