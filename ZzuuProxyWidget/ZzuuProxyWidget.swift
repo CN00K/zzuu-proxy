@@ -34,7 +34,17 @@ struct ProxyProvider: TimelineProvider {
                 continuation.resume(returning: managers ?? [])
             }
         }
-        guard let manager = managers.first else {
+        // 小组件 ID = 主 App ID + ".widget"，隧道 ID = 主 App ID + ".tunnel"（重签改名也成立）
+        let ownID = Bundle.main.bundleIdentifier ?? ""
+        let appID = ownID.hasSuffix(".widget") ? String(ownID.dropLast(".widget".count)) : ownID
+        let tunnelID = appID + ".tunnel"
+        let matched = managers.first(where: {
+            ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == tunnelID
+        }) ?? managers.first(where: {
+            ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier
+                == "me.zzuu.zzuu-proxy.tunnel"
+        }) ?? managers.first
+        guard let manager = matched else {
             return ProxyEntry(date: Date(), connected: false, connecting: false, profileName: nil)
         }
         let status = manager.connection.status

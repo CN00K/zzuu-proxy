@@ -15,6 +15,13 @@ struct LogsView: View {
                                     subtitle: tunnel.isConnected
                                         ? nil
                                         : "未连接时显示上次启动/断开记录")
+                    PaperCard(radius: 20) {
+                        Text(TunnelIdentifiers.diagnosticText)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(Theme.foreground(scheme))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                    }
                     HStack {
                         MonoLabel(text: tunnel.isConnected ? "Kernel / 内核日志" : "Last Failure / 上次记录")
                         Spacer()

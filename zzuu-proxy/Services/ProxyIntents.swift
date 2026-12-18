@@ -5,13 +5,15 @@ import NetworkExtension
 /// 快捷指令：开 / 关 / 切换代理。直接操作 NETunnelProviderManager，
 /// 配置从 App 容器里的订阅与设置重建，与主 App 同一条覆写管线。
 enum ProxyIntentRunner {
-    static let tunnelBundleID = "me.zzuu.zzuu-proxy.tunnel"
+    static var tunnelBundleID: String { TunnelIdentifiers.tunnelBundleID }
 
     static func manager() async -> NETunnelProviderManager? {
         let managers = (try? await NETunnelProviderManager.loadAllFromPreferences()) ?? []
-        return managers.first(where: {
-            ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == tunnelBundleID
-        })
+        let id: (NETunnelProviderManager) -> String? = {
+            ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier
+        }
+        return managers.first(where: { id($0) == tunnelBundleID })
+            ?? managers.first(where: { TunnelIdentifiers.matches(id($0)) })
     }
 
     static func isConnected() async -> Bool {

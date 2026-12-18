@@ -19,7 +19,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private let core = ExtensionCore()
     private static let log = Logger(subsystem: "me.zzuu.zzuu-proxy.tunnel", category: "provider")
 
+    override init() {
+        super.init()
+        // 扩展进程被系统拉起的最早证据：连 init 都没到说明扩展没被启动
+        // （签名剥离 appex / providerBundleIdentifier 对不上 / entitlements 被剥）
+        core.appendLog("provider init extensionBundleID=\(Bundle.main.bundleIdentifier ?? "?")")
+    }
+
     override func startTunnel(options: [String: NSObject]?) async throws {
+        core.appendLog("startTunnel entered extensionBundleID=\(Bundle.main.bundleIdentifier ?? "?")")
         core.provider = self
         let configuration = (protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration
         guard let yaml = configuration?["configYAML"] as? String, !yaml.isEmpty else {
@@ -98,12 +106,14 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
 
     /// ClashSetup 进程内只调一次（重连时扩展进程可能复用，重复 setup 内核可能报错）
     private static var didSetup = false
+    /// ClashSetup 完成前禁止调任何内核全局 API（路径监视回调可能先到，Go 侧未初始化会崩）
+    private var coreSetupDone = false
     private static let setupLock = NSLock()
 
     // MARK: 启停
 
     func start(yaml: String) throws {
-        resetStartupLog()
+        rotateStartupLogIfNeeded()
         appendLog("start begin yamlBytes=\(yaml.utf8.count) hideVPNIcon=\(hideVPNIcon) allowLan=\(allowLan)")
 
         let home = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -136,6 +146,7 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
         if !alreadySetup { Self.didSetup = true }
         Self.setupLock.unlock()
         if alreadySetup {
+            coreSetupDone = true
             appendLog("ClashSetup skipped (already setup in this process)")
         } else {
             let options = ClashSetupOptions()
@@ -144,11 +155,11 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
             options.tempPath = temp.path
             options.persistentCacheDirectory = persistentCache.path
             options.timeZone = TimeZone.current.identifier
-            options.logMaxLines = 1000
+            options.logMaxLines = 300
             options.ipQueryMode = "config"
             options.tunIPv6Mode = "config"
             options.runtimeProfile = "iosPacketTunnel"
-            options.maxProcs = 2
+            options.maxProcs = 1
             options.includeAllNetworks = false
             options.systemDNSServerLines = ClashSystemResolverLines()
             appendLog("ClashSetup begin resolvers=\(options.systemDNSServerLines.isEmpty ? "none" : "present")")
@@ -158,6 +169,7 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
                 Self.setupLock.lock(); Self.didSetup = false; Self.setupLock.unlock()
                 throw error
             }
+            coreSetupDone = true
             appendLog("ClashSetup done")
         }
 
@@ -534,8 +546,10 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
 
     private func publish(_ snapshot: PhysicalPathSnapshot,
                          to listener: any ClashInterfaceUpdateListenerProtocol) {
-        let identity = NetworkIdentity(snapshot)
-        ClashSetNetworkIdentity(identity.kind, identity.routers, "", "", "")
+        if coreSetupDone {
+            let identity = NetworkIdentity(snapshot)
+            ClashSetNetworkIdentity(identity.kind, identity.routers, "", "", "")
+        }
         listener.updateDefaultInterface(
             snapshot.interfaceName,
             interfaceIndex: Int32(bitPattern: snapshot.interfaceIndex),
@@ -576,15 +590,28 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
             .appendingPathComponent("startup.log")
     }
 
-    private func resetStartupLog() {
+    /// 不再每次启动清空：上次崩溃/被杀前的日志尾巴要留下来定位。
+    /// 仅在文件过大时轮转截断。
+    private func rotateStartupLogIfNeeded() {
         logLock.lock()
-        logLines = []
-        try? logFileHandle?.close()
-        logFileHandle = nil
-        try? "".write(to: startupLogURL, atomically: true, encoding: .utf8)
+        defer { logLock.unlock() }
+        let size = (try? FileManager.default.attributesOfItem(atPath: startupLogURL.path)[.size]
+            as? NSNumber)?.intValue ?? 0
+        if size > 512 * 1024 {
+            try? logFileHandle?.close()
+            logFileHandle = nil
+            try? "".write(to: startupLogURL, atomically: true, encoding: .utf8)
+        }
+    }
+
+    /// 惰性打开追加句柄（init 阶段 appendLog 也能落盘）
+    private func ensureLogFileHandleLocked() {
+        guard logFileHandle == nil else { return }
+        if !FileManager.default.fileExists(atPath: startupLogURL.path) {
+            _ = FileManager.default.createFile(atPath: startupLogURL.path, contents: nil)
+        }
         logFileHandle = try? FileHandle(forWritingTo: startupLogURL)
         _ = try? logFileHandle?.seekToEnd()
-        logLock.unlock()
     }
 
     func appendLog(_ line: String) {
@@ -593,8 +620,11 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
         logLock.lock()
         logLines.append(entry)
         if logLines.count > 1000 { logLines.removeFirst(logLines.count - 1000) }
+        ensureLogFileHandleLocked()
         if let data = (entry + "\n").data(using: .utf8) {
             try? logFileHandle?.write(contentsOf: data)
+            // 崩溃/被 jetsam 时也要保住最后一行
+            try? logFileHandle?.synchronize()
         }
         logLock.unlock()
     }

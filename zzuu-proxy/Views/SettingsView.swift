@@ -256,7 +256,7 @@ struct SettingsView: View {
                     Text("zzuu-proxy").font(.headline)
                         .foregroundStyle(Theme.foreground(scheme))
                     Spacer()
-                    Text("1.0.0")
+                    Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0")
                         .font(.subheadline.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
@@ -264,6 +264,9 @@ struct SettingsView: View {
                     .font(.footnote).foregroundStyle(.secondary)
                 Text("快捷指令：开启代理 / 关闭代理 / 切换代理")
                     .font(.footnote).foregroundStyle(.secondary)
+                Text(TunnelIdentifiers.diagnosticText)
+                    .font(.caption.monospaced()).foregroundStyle(.secondary)
+                    .textSelection(.enabled)
             }
             .padding(16)
         }

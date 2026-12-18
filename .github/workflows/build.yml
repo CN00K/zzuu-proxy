@@ -148,6 +148,13 @@ jobs:
           test -d "$app/PlugIns/ZzuuProxyWidget.appex"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/PlugIns/ZzuuProxyWidget.appex/Info.plist"
           xcrun lipo "$app/PlugIns/ZzuuProxyWidget.appex/ZzuuProxyWidget" -verify_arch arm64
+          /usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPrincipalClass' "$app/PlugIns/PacketTunnel.appex/Info.plist"
+          echo "--- PacketTunnel linked libraries ---"
+          otool -L "$app/PlugIns/PacketTunnel.appex/PacketTunnel" | tee build-logs/06-otool.log
+          # 内核必须静态链接：出现 @rpath/Clash 说明动态 framework 没打包，扩展一启动就崩
+          if otool -L "$app/PlugIns/PacketTunnel.appex/PacketTunnel" | grep -qi 'Clash\.framework'; then
+            echo "ERROR: PacketTunnel dynamically links Clash.framework but it is not embedded"; exit 1
+          fi
           unzip -l zzuu-proxy-unsigned.ipa | head -40
 
       - name: Upload unsigned IPA

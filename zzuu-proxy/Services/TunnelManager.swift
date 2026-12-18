@@ -26,7 +26,8 @@ final class TunnelManager: ObservableObject {
     /// 连接前选好的节点，隧道连上后下发内核
     private var pendingSelections: [String: String] = [:]
 
-    private static let tunnelBundleID = "me.zzuu.zzuu-proxy.tunnel"
+    /// 动态推导（主 App ID + ".tunnel"），兼容 ESign 重签改名；旧写死值仅作迁移查找
+    private static var tunnelBundleID: String { TunnelIdentifiers.tunnelBundleID }
 
     init() {
         if let raw = UserDefaults.standard.string(forKey: "proxyMode"),
@@ -81,7 +82,7 @@ final class TunnelManager: ObservableObject {
             pendingSelections = selections
             try manager.connection.startVPNTunnel()
         } catch {
-            recordFailure("启动失败：\(error.localizedDescription)")
+            recordFailure("启动失败：\(Self.describe(error))\n\(TunnelIdentifiers.diagnosticText)")
         }
     }
 
@@ -110,9 +111,7 @@ final class TunnelManager: ObservableObject {
     private func ensureManager() async throws -> NETunnelProviderManager {
         if let manager { return manager }
         let managers = try await NETunnelProviderManager.loadAllFromPreferences()
-        if let existing = managers.first(where: {
-            ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == Self.tunnelBundleID
-        }) {
+        if let existing = Self.pickManager(from: managers) {
             manager = existing
             return existing
         }
@@ -121,11 +120,33 @@ final class TunnelManager: ObservableObject {
         return created
     }
 
+    /// 优先动态推导 ID，其次旧写死 ID（迁移旧配置）
+    private static func pickManager(from managers: [NETunnelProviderManager]) -> NETunnelProviderManager? {
+        let id: (NETunnelProviderManager) -> String? = {
+            ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier
+        }
+        return managers.first(where: { id($0) == tunnelBundleID })
+            ?? managers.first(where: { TunnelIdentifiers.matches(id($0)) })
+    }
+
+    /// 全量错误记录：domain/code/userInfo 原文，不只本地化一句
+    static func describe(_ error: Error) -> String {
+        let ns = error as NSError
+        var parts = ["\(ns.localizedDescription) [domain=\(ns.domain) code=\(ns.code)]"]
+        let info = ns.userInfo.filter { $0.key != NSLocalizedDescriptionKey }
+        if !info.isEmpty {
+            let rendered = info.map { "\($0.key)=\($0.value)" }.sorted().joined(separator: "; ")
+            parts.append("userInfo: \(rendered)")
+        }
+        if let underlying = ns.userInfo[NSUnderlyingErrorKey] as? NSError {
+            parts.append("underlying: [domain=\(underlying.domain) code=\(underlying.code)] \(underlying.localizedDescription)")
+        }
+        return parts.joined(separator: "\n")
+    }
+
     private func loadManager() async {
         let managers = (try? await NETunnelProviderManager.loadAllFromPreferences()) ?? []
-        if let existing = managers.first(where: {
-            ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == Self.tunnelBundleID
-        }) {
+        if let existing = Self.pickManager(from: managers) {
             manager = existing
             handleStatus(existing.connection.status)
         }
@@ -156,7 +177,7 @@ final class TunnelManager: ObservableObject {
                     connection.fetchLastDisconnectError { [weak self] error in
                         guard let error else { return }
                         Task { @MainActor in
-                            self?.recordFailure("隧道断开：\(error.localizedDescription)")
+                            self?.recordFailure("隧道断开：\(Self.describe(error))\n\(TunnelIdentifiers.diagnosticText)")
                         }
                     }
                 }
@@ -364,19 +385,25 @@ final class TunnelManager: ObservableObject {
     }
 
     func fetchLogs() async -> String {
+        let providerID = (manager?.protocolConfiguration as? NETunnelProviderProtocol)?
+            .providerBundleIdentifier ?? "（尚无 VPN 配置）"
+        let diagnostics = "== 诊断 ==\n\(TunnelIdentifiers.diagnosticText)\n"
+            + "当前 VPN 配置 providerBundleIdentifier：\(providerID)\n"
+            + "隧道状态：\(status.rawValue)"
         if !isConnected {
-            var parts: [String] = []
+            var parts: [String] = [diagnostics]
             if let lastFailureRecord {
                 parts.append("上次启动/断开记录：\n\(lastFailureRecord)")
             }
             if let lastError, lastFailureRecord?.contains(lastError) != true {
                 parts.append(lastError)
             }
-            return parts.isEmpty
-                ? "暂无失败记录。连接失败后这里会显示扩展透传的真实原因和最近启动日志。"
-                : parts.joined(separator: "\n\n")
+            if parts.count == 1 {
+                parts.append("暂无失败记录。连接失败后这里会显示扩展透传的真实原因和最近启动日志。")
+            }
+            return parts.joined(separator: "\n\n")
         }
-        var sections: [String] = []
+        var sections: [String] = [diagnostics]
         if let appData = await sendCommand(["cmd": "appLogs"]),
            let root = try? JSONSerialization.jsonObject(with: appData) as? [String: Any],
            let text = root["logs"] as? String, !text.isEmpty {
