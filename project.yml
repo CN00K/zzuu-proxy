@@ -32,6 +32,8 @@ targets:
       path: zzuu-proxy/Info.plist
       properties:
         CFBundleDisplayName: zzuu-proxy
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
@@ -70,6 +72,8 @@ targets:
       path: PacketTunnel/Info.plist
       properties:
         CFBundleDisplayName: zzuu-proxy Tunnel
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.networkextension.packet-tunnel
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).PacketTunnelProvider
@@ -96,6 +100,8 @@ targets:
       path: ZzuuProxyWidget/Info.plist
       properties:
         CFBundleDisplayName: zzuu-proxy
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     settings:
