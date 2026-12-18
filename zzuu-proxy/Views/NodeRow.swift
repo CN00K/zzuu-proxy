@@ -1,13 +1,16 @@
 import SwiftUI
 
 /// 节点行：左侧裸放地区旗图（无方框 tile），名称 + 协议小字，右侧延迟与选中勾。
-struct NodeRow: View {
+struct NodeRow: View, Equatable {
     @Environment(\.colorScheme) private var scheme
     let name: String
     let type: String?
     let delay: Int?
     let selected: Bool
     var action: (() -> Void)? = nil
+    static func == (lhs: NodeRow, rhs: NodeRow) -> Bool {
+        lhs.name == rhs.name && lhs.type == rhs.type && lhs.delay == rhs.delay && lhs.selected == rhs.selected
+    }
 
     var body: some View {
         Button {

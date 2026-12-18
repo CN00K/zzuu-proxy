@@ -22,6 +22,8 @@ struct SettingsView: View {
                 .padding(.horizontal, 20)
                 .padding(.top, 12)
                 .padding(.bottom, 96)
+                .frame(maxWidth: 680)
+                .frame(maxWidth: .infinity)
             }
             .pageBackground()
             .navigationBarHidden(true)

@@ -63,7 +63,9 @@ struct NodesView: View {
                 }
             }
             .padding(.top, 12)
-            .padding(.bottom, 84)
+            .padding(.bottom, 96)
+            .frame(maxWidth: 680)
+            .frame(maxWidth: .infinity)
             .pageBackground()
             .navigationBarHidden(true)
             .sheet(isPresented: $showScanner) {
@@ -354,7 +356,7 @@ struct NodesView: View {
                             .padding(.horizontal, 20)
                     }
                     ScrollView {
-                        VStack(spacing: 0) {
+                        LazyVStack(spacing: 0) {
                             ForEach(group.members, id: \.self) { member in
                                 NodeRow(name: member,
                                         type: effective.snapshot.nodes[member]?.type,
@@ -437,7 +439,7 @@ struct NodesView: View {
                 emptyState("还没有手动节点，点上面「添加」粘贴分享链接")
             } else {
                 ScrollView {
-                    VStack(spacing: 0) {
+                    LazyVStack(spacing: 0) {
                         ForEach(store.manualNodes) { node in
                             NodeRow(name: node.name,
                                     type: effective.snapshot.nodes[node.name]?.type,

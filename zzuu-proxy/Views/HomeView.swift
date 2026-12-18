@@ -29,9 +29,13 @@ struct HomeView: View {
                 .padding(.horizontal, 20)
                 .padding(.top, 12)
                 .padding(.bottom, 96)
+                .frame(maxWidth: 680)
+                .frame(maxWidth: .infinity)
             }
             .pageBackground()
             .navigationBarHidden(true)
+            .onAppear { tunnel.homeVisible = true }
+            .onDisappear { tunnel.homeVisible = false }
             .sheet(isPresented: $showQuickSwitch) {
                 QuickSwitchSheet()
                     .environmentObject(store)
@@ -72,6 +76,7 @@ struct HomeView: View {
             HStack(alignment: .bottom, spacing: 12) {
                 Text("首页")
                     .font(.system(size: 44, weight: .bold))
+                    .lineLimit(1).minimumScaleFactor(0.7)
                     .foregroundStyle(Theme.foreground(scheme))
                 VStack(alignment: .leading, spacing: 2) {
                     Text("PROXY CLIENT")
@@ -165,8 +170,10 @@ struct HomeView: View {
         ZStack(alignment: .topLeading) {
             Pastel.gradient
             GridPaper(lineColor: .white.opacity(0.22), spacing: 26)
+                .drawingGroup()
             // 点阵世界地图：铺满右半、裁到右边缘，左淡不压节点名
             DotMatrixGlobe()
+                .drawingGroup()
                 .allowsHitTesting(false)
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 8) {
@@ -242,7 +249,7 @@ struct HomeView: View {
             }
             .padding(18)
             .padding(.top, 34)
-            .frame(minHeight: 330, alignment: .topLeading)
+            .frame(minHeight: 320, alignment: .topLeading)
             // 四角微字（装饰，地区动态）
             VStack {
                 HStack(alignment: .top) {
@@ -602,7 +609,7 @@ struct QuickSwitchSheet: View {
 
                 if let group = currentGroup {
                     ScrollView {
-                        VStack(spacing: 0) {
+                        LazyVStack(spacing: 0) {
                             ForEach(filteredMembers(group), id: \.self) { member in
                                 NodeRow(name: member,
                                         type: effective.snapshot.nodes[member]?.type,

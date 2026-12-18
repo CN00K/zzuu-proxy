@@ -29,6 +29,8 @@ final class TunnelManager: ObservableObject {
     private var controllerPort = 0
     private var controllerSecret = ""
     private var pollTask: Task<Void, Never>?
+    /// 首页是否可见：不可见时不轮询统计，省电防卡
+    var homeVisible = true
     /// provider 消息串行链：同一时刻只发一条（参照 Clash-Client IPC channel 做法），
     /// 避免并发 sendProviderMessage 互相顶掉回调
     private var commandChain: Task<Data?, Never>?
@@ -227,17 +229,17 @@ final class TunnelManager: ObservableObject {
               let data = try? JSONSerialization.data(withJSONObject: command) else { return nil }
         return await withCheckedContinuation { (continuation: CheckedContinuation<Data?, Never>) in
             let gate = ResumeGate()
-            let timeout = DispatchWorkItem {
+            let timeoutWork = DispatchWorkItem {
                 if gate.claim() { continuation.resume(returning: nil) }
             }
-            DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timeout)
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timeoutWork)
             do {
                 try session.sendProviderMessage(data) { responseData in
-                    timeout.cancel()
+                    timeoutWork.cancel()
                     if gate.claim() { continuation.resume(returning: responseData) }
                 }
             } catch {
-                timeout.cancel()
+                timeoutWork.cancel()
                 if gate.claim() { continuation.resume(returning: nil) }
             }
         }
@@ -413,7 +415,7 @@ final class TunnelManager: ObservableObject {
         guard let nwPort = NWEndpoint.Port(rawValue: UInt16(port)) else { return nil }
         let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp)
         let start = Date()
-        return await withCheckedContinuation { (continuation: CheckedContinuation<Data?, Never>) in
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Int?, Never>) in
             let gate = ResumeGate()
             let timeoutWork = DispatchWorkItem {
                 if gate.claim() {
@@ -529,9 +531,11 @@ final class TunnelManager: ObservableObject {
         pollTask = Task { [weak self] in
             var tick = 0
             while !Task.isCancelled {
-                // 统计优先：先 pollOnce 再刷节点，节点刷新慢/失败不挡速率
-                await self?.pollOnce()
-                if tick % 5 == 0 {
+                // 统计优先且仅首页可见时采样；节点刷新不挡速率
+                if self?.homeVisible == true {
+                    await self?.pollOnce()
+                }
+                if tick % 10 == 0, self?.homeVisible == true {
                     Task { [weak self] in await self?.refreshProxies() }
                 }
                 tick += 1

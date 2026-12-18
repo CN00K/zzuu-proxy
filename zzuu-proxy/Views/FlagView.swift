@@ -12,11 +12,15 @@ struct FlagView: View {
 
     private var height: CGFloat { width * 0.75 }
 
+    /// 地区解析缓存：列表滚动时不重复跑解析/查图
+    private static var codeCache: [String: String] = [:]
     private var flagCode: String? {
-        guard let code = RegionParser.code(forNodeName: nodeName),
-              UIImage(named: "flag-\(code)") != nil else {
-            return nil
+        if let cached = Self.codeCache[nodeName] {
+            return cached.isEmpty ? nil : cached
         }
+        let code = RegionParser.code(forNodeName: nodeName)
+            .flatMap { UIImage(named: "flag-\($0)") != nil ? $0 : nil }
+        Self.codeCache[nodeName] = code ?? ""
         return code
     }
 
