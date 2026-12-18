@@ -81,7 +81,11 @@ final class SubscriptionStore: ObservableObject {
         guard let profile = selected else { return (ProxiesSnapshot(), [:], true) }
         let local = localResult(for: profile)
         if tunnel.isConnected, !tunnel.proxies.groups.isEmpty {
-            return (tunnel.proxies, local.endpoints, false)
+            var snapshot = tunnel.proxies
+            for (name, delay) in tunnel.measuredDelays where snapshot.nodes[name] != nil {
+                snapshot.nodes[name]?.delay = delay
+            }
+            return (snapshot, local.endpoints, false)
         }
         var snapshot = local.snapshot
         let saved = savedSelections(profileID: profile.id)
@@ -94,7 +98,11 @@ final class SubscriptionStore: ObservableObject {
         for (name, delay) in tunnel.offlineDelays where snapshot.nodes[name] != nil {
             snapshot.nodes[name]?.delay = delay
         }
-        return (snapshot, local.endpoints, true)
+        for (name, delay) in tunnel.measuredDelays where snapshot.nodes[name] != nil {
+            snapshot.nodes[name]?.delay = delay
+        }
+        // 已连接但内核快照还没回来时用本地列表，isLocal 仍为 false（文案按连接态）
+        return (snapshot, local.endpoints, !tunnel.isConnected)
     }
 
     private func persist() {

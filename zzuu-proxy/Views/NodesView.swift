@@ -19,6 +19,7 @@ struct NodesView: View {
     @State private var showFileImporter = false
     @State private var selectedGroupName: String?
     @State private var testingAll = false
+    @State private var testTask: Task<Void, Never>?
     @State private var renameTarget: Subscription?
     @State private var renameText = ""
     @State private var editLinkTarget: Subscription?
@@ -309,32 +310,33 @@ struct NodesView: View {
                 .padding(.vertical, 2)
             }
             Button {
-                Task { await testCurrentGroup() }
+                if testingAll {
+                    testTask?.cancel()
+                } else {
+                    testTask = Task { await testCurrentGroup() }
+                }
             } label: {
-                if testingAll { ProgressView() } else { Label("全部测速", systemImage: "bolt") }
+                if testingAll {
+                    if let progress = tunnel.testProgress {
+                        Label("测速 \(progress.done)/\(progress.total) · 取消", systemImage: "xmark")
+                    } else {
+                        ProgressView()
+                    }
+                } else { Label("全部测速", systemImage: "bolt") }
             }
             .buttonStyle(PaperCapsuleButtonStyle(primary: true, large: false))
-            .disabled(testingAll || currentGroup == nil)
+            .disabled(currentGroup == nil)
         }
     }
 
-    /// 连接中走内核测速；未连接做 TCP 连通测速（结果标在行上）
+    /// 连接中走内核 URLTest 真测速；未连接 TCP 连通测速；结果统一回填行上
     private func testCurrentGroup() async {
+        guard let group = currentGroup else { return }
         testingAll = true
         defer { testingAll = false }
-        if tunnel.isConnected {
-            await testAllDelays(tunnel: tunnel, settings: settingsStore.settings)
-        } else if let group = currentGroup {
-            let targets = group.members.compactMap { member in
-                effective.endpoints[member].map { (name: member, endpoint: $0) }
-            }
-            if targets.isEmpty {
-                errorText = "这组节点没有可测的服务器地址，连接后用内核测速"
-            } else {
-                errorText = nil
-                await tunnel.testAllTCP(endpoints: targets, settings: settingsStore.settings)
-            }
-        }
+        errorText = nil
+        await tunnel.testAll(names: group.members, endpoints: effective.endpoints,
+                             settings: settingsStore.settings)
     }
 
     // MARK: - 节点列表
@@ -343,8 +345,10 @@ struct NodesView: View {
         Group {
             if let group = currentGroup {
                 VStack(spacing: 8) {
-                    if effective.isLocal {
-                        Text("未连接也能选节点，连接后生效；测速为 TCP 连通延迟")
+                    Group {
+                        Text(tunnel.isConnected
+                             ? "已连接，全部测速走内核真实延迟"
+                             : "未连接也能选节点，连接后生效；测速为 TCP 连通延迟")
                             .font(.footnote).foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 20)
@@ -405,26 +409,27 @@ struct NodesView: View {
                 MonoLabel(text: "Manual / 手动节点 \(store.manualNodes.count)")
                 Spacer()
                 Button {
-                    Task {
-                        testingAll = true
-                        if tunnel.isConnected {
-                            await testAllDelays(tunnel: tunnel, settings: settingsStore.settings,
-                                                names: store.manualNodes.map(\.name))
-                        } else {
-                            let endpoints = store.localResult(for: store.manualProfile).endpoints
-                            let targets = store.manualNodes.compactMap { node in
-                                endpoints[node.name].map { (name: node.name, endpoint: $0) }
-                            }
-                            await tunnel.testAllTCP(endpoints: targets,
-                                                    settings: settingsStore.settings)
+                    if testingAll {
+                        testTask?.cancel()
+                    } else {
+                        testTask = Task {
+                            testingAll = true
+                            await tunnel.testAll(
+                                names: store.manualNodes.map(\.name),
+                                endpoints: store.localResult(for: store.manualProfile).endpoints,
+                                settings: settingsStore.settings)
+                            testingAll = false
                         }
-                        testingAll = false
                     }
                 } label: {
-                    if testingAll { ProgressView() } else { Label("全部测速", systemImage: "bolt") }
+                    if testingAll {
+                        if let progress = tunnel.testProgress {
+                            Label("测速 \(progress.done)/\(progress.total) · 取消", systemImage: "xmark")
+                        } else { ProgressView() }
+                    } else { Label("全部测速", systemImage: "bolt") }
                 }
                 .buttonStyle(PaperCapsuleButtonStyle(primary: true, large: false))
-                .disabled(testingAll || store.manualNodes.isEmpty)
+                .disabled(store.manualNodes.isEmpty)
             }
             .padding(.horizontal, 20)
 

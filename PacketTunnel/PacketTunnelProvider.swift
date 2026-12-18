@@ -59,8 +59,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
-        let reply = core.handleMessage(messageData)
-        completionHandler?(reply)
+        // 并发处理：urltest 是阻塞调用，不能堵住 stats/proxies 等消息
+        DispatchQueue.global(qos: .userInitiated).async { [core] in
+            let reply = core.handleMessage(messageData)
+            completionHandler?(reply)
+        }
     }
 }
 
@@ -267,6 +270,8 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
             return jsonObject(["coreVersion": ClashVersion(), "ok": true])
         case "status":
             return Data(ClashStatusJSON().utf8)
+        case "stats":
+            return statsJSON()
         case "traffic":
             return Data(ClashTrafficJSON().utf8)
         case "connections":
@@ -319,6 +324,40 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
         default:
             return jsonError("unknown cmd \(cmd)")
         }
+    }
+
+    /// 规范化统计：扩展内解析内核 traffic/connections/status，主 App 一条消息拿全，
+    /// 避免多条 provider 消息串行等待；附原始键名供诊断（只有键名与数字，无敏感信息）
+    private func statsJSON() -> Data {
+        func parse(_ text: String) -> [String: Any] {
+            (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] ?? [:]
+        }
+        func num(_ root: [String: Any], _ keys: [String]) -> Int64 {
+            for key in keys {
+                if let n = root[key] as? NSNumber { return n.int64Value }
+            }
+            return 0
+        }
+        let traffic = parse(ClashTrafficJSON())
+        let connectionsRoot = parse(ClashConnectionsJSON())
+        let statusRoot = parse(ClashStatusJSON())
+        var upTotal = num(traffic, ["upTotal", "uploadTotal"])
+        var downTotal = num(traffic, ["downTotal", "downloadTotal"])
+        if upTotal == 0 { upTotal = num(connectionsRoot, ["uploadTotal", "upTotal"]) }
+        if downTotal == 0 { downTotal = num(connectionsRoot, ["downloadTotal", "downTotal"]) }
+        let connCount = (connectionsRoot["connections"] as? [Any])?.count ?? 0
+        return jsonObject([
+            "ok": true,
+            "up": num(traffic, ["up", "upload", "uploadRate"]),
+            "down": num(traffic, ["down", "download", "downloadRate"]),
+            "upTotal": upTotal,
+            "downTotal": downTotal,
+            "rateFresh": num(traffic, ["rateFresh"]),
+            "connections": connCount,
+            "mode": (statusRoot["mode"] as? String) ?? (statusRoot["Mode"] as? String) ?? "",
+            "trafficKeys": traffic.keys.sorted().joined(separator: ","),
+            "connectionsKeys": connectionsRoot.keys.sorted().joined(separator: ","),
+        ])
     }
 
     private func okJSON() -> Data { Data("{\"ok\":true}".utf8) }

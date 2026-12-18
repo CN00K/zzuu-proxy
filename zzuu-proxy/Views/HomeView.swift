@@ -183,13 +183,13 @@ struct HomeView: View {
     private var rateCard: some View {
         PaperCard {
             HStack(spacing: 0) {
-                rateColumn(label: "上传 UPLOAD", icon: "arrow.up",
+                rateColumn(label: "上传 UP", icon: "arrow.up",
                            value: Format.rate(tunnel.traffic.uploadRate))
                 dividerV
-                rateColumn(label: "下载 DOWNLOAD", icon: "arrow.down",
+                rateColumn(label: "下载 DOWN", icon: "arrow.down",
                            value: Format.rate(tunnel.traffic.downloadRate))
                 dividerV
-                rateColumn(label: "连接 CONNECTIONS", icon: "point.3.connected.trianglepath.dotted",
+                rateColumn(label: "连接 CONN", icon: "point.3.connected.trianglepath.dotted",
                            value: "\(tunnel.traffic.connections)")
             }
         }
@@ -208,6 +208,7 @@ struct HomeView: View {
                 .tracking(1)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+                .minimumScaleFactor(0.8)
             HStack(spacing: 5) {
                 Image(systemName: icon)
                     .font(.subheadline.weight(.semibold))
@@ -344,6 +345,7 @@ struct QuickSwitchSheet: View {
     @State private var search = ""
     @State private var selectedGroupName: String?
     @State private var testing = false
+    @State private var testTask: Task<Void, Never>?
 
     private var effective: (snapshot: ProxiesSnapshot,
                             endpoints: [String: LocalProxies.Endpoint], isLocal: Bool) {
@@ -420,24 +422,26 @@ struct QuickSwitchSheet: View {
 
                 HStack(spacing: 8) {
                     Button {
-                        Task {
-                            testing = true
-                            if tunnel.isConnected {
-                                await testAllDelays(tunnel: tunnel, settings: settingsStore.settings)
-                            } else if let group = currentGroup {
-                                let targets = group.members.compactMap { member in
-                                    effective.endpoints[member].map { (name: member, endpoint: $0) }
-                                }
-                                await tunnel.testAllTCP(endpoints: targets,
-                                                        settings: settingsStore.settings)
+                        if testing {
+                            testTask?.cancel()
+                        } else if let group = currentGroup {
+                            testTask = Task {
+                                testing = true
+                                await tunnel.testAll(names: group.members,
+                                                     endpoints: effective.endpoints,
+                                                     settings: settingsStore.settings)
+                                testing = false
                             }
-                            testing = false
                         }
                     } label: {
-                        if testing { ProgressView() } else { Label("全部测速", systemImage: "bolt") }
+                        if testing {
+                            if let progress = tunnel.testProgress {
+                                Label("测速 \(progress.done)/\(progress.total) · 取消", systemImage: "xmark")
+                            } else { ProgressView() }
+                        } else { Label("全部测速", systemImage: "bolt") }
                     }
                     .buttonStyle(PaperCapsuleButtonStyle(primary: true, large: false, fillWidth: true))
-                    .disabled(testing || currentGroup == nil)
+                    .disabled(currentGroup == nil)
                     Button("去节点页") {
                         dismiss()
                         NotificationCenter.default.post(name: .goNodesTab, object: nil)

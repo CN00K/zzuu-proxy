@@ -50,23 +50,11 @@ struct NodeRow: View {
     }
 }
 
-/// 全部测速（并发按设置）
+/// 全部测速（并发按设置，进度在 tunnel.testProgress，取消外层 Task 即停）
 @MainActor
 func testAllDelays(tunnel: TunnelManager, settings: AppSettings,
-                   names: [String]? = nil) async {
+                   names: [String]? = nil,
+                   endpoints: [String: LocalProxies.Endpoint] = [:]) async {
     let targets = names ?? Array(tunnel.proxies.nodes.keys)
-    let limit = max(1, min(settings.delayConcurrency, 32))
-    await withTaskGroup(of: Void.self) { group in
-        var iterator = targets.makeIterator()
-        for _ in 0..<limit {
-            guard let name = iterator.next() else { break }
-            group.addTask { _ = await tunnel.testDelay(node: name, settings: settings) }
-        }
-        for await _ in group {
-            if let name = iterator.next() {
-                group.addTask { _ = await tunnel.testDelay(node: name, settings: settings) }
-            }
-        }
-    }
-    await tunnel.refreshProxies()
+    await tunnel.testAll(names: targets, endpoints: endpoints, settings: settings)
 }

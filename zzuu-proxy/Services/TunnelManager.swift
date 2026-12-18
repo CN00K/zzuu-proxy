@@ -16,6 +16,10 @@ final class TunnelManager: ObservableObject {
     @Published private(set) var activeProfileName: String?
     /// 未连接 TCP 连通测速结果（节点名 -> ms，0 = 不通/超时）
     @Published private(set) var offlineDelays: [String: Int] = [:]
+    /// 统一测速结果（内核 URLTest + TCP 都写这里，界面只认这一份，0 = 超时）
+    @Published private(set) var measuredDelays: [String: Int] = [:]
+    /// 测速进度（已完成/总数），nil = 没在测
+    @Published private(set) var testProgress: (done: Int, total: Int)?
 
     var isConnected: Bool { status == .connected }
 
@@ -23,6 +27,14 @@ final class TunnelManager: ObservableObject {
     private var controllerPort = 0
     private var controllerSecret = ""
     private var pollTask: Task<Void, Never>?
+    /// provider 消息串行链：同一时刻只发一条（参照 Clash-Client IPC channel 做法），
+    /// 避免并发 sendProviderMessage 互相顶掉回调
+    private var commandChain: Task<Data?, Never>?
+    /// 上次总量采样（速率差分兜底）
+    private var lastTotals: (up: Int64, down: Int64, at: Date)?
+    /// 最近一次统计原始响应（脱敏：只有数字与键名），日志页诊断段展示
+    @Published private(set) var lastStatsDiagnostic: String? =
+        UserDefaults.standard.string(forKey: "lastStatsDiagnostic")
     /// 连接前选好的节点，隧道连上后下发内核
     private var pendingSelections: [String: String] = [:]
 
@@ -190,23 +202,46 @@ final class TunnelManager: ObservableObject {
 
     // MARK: - provider 消息（cmd 协议，扩展内直调内核 API）
 
-    private func sendCommand(_ command: [String: Any]) async -> Data? {
+    private func sendCommand(_ command: [String: Any], timeout: TimeInterval = 4,
+                             serialized: Bool = true) async -> Data? {
+        if !serialized { return await sendCommandNow(command, timeout: timeout) }
+        let previous = commandChain
+        let task = Task<Data?, Never> { [weak self] in
+            _ = await previous?.value
+            guard let self else { return nil }
+            return await self.sendCommandNow(command, timeout: timeout)
+        }
+        commandChain = task
+        return await task.value
+    }
+
+    /// 单条发送，4 秒超时：扩展不回也不能把轮询永久卡死（旧版无超时，
+    /// 第一条 proxies 消息不回，速率轮询就永远不启动）
+    private func sendCommandNow(_ command: [String: Any], timeout: TimeInterval = 4) async -> Data? {
         guard let session = manager?.connection as? NETunnelProviderSession,
               status == .connected || status == .reasserting,
               let data = try? JSONSerialization.data(withJSONObject: command) else { return nil }
         return await withCheckedContinuation { continuation in
+            let gate = ResumeGate()
+            let timeout = DispatchWorkItem {
+                if gate.claim() { continuation.resume(returning: nil) }
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timeout)
             do {
                 try session.sendProviderMessage(data) { responseData in
-                    continuation.resume(returning: responseData)
+                    timeout.cancel()
+                    if gate.claim() { continuation.resume(returning: responseData) }
                 }
             } catch {
-                continuation.resume(returning: nil)
+                timeout.cancel()
+                if gate.claim() { continuation.resume(returning: nil) }
             }
         }
     }
 
-    private func commandJSON(_ command: [String: Any]) async -> [String: Any]? {
-        guard let data = await sendCommand(command),
+    private func commandJSON(_ command: [String: Any], timeout: TimeInterval = 4,
+                             serialized: Bool = true) async -> [String: Any]? {
+        guard let data = await sendCommand(command, timeout: timeout, serialized: serialized),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
         }
@@ -265,27 +300,64 @@ final class TunnelManager: ObservableObject {
     }
 
     func testDelay(node: String, settings: AppSettings) async -> Int? {
-        // 内核 urltest 无超时参数，App 侧竞速实现超时
+        // 内核 URLTest：不进串行链（可并发），超时 = 设置值 + 3 秒余量
         let command: [String: Any] = ["cmd": "urltest", "name": node,
                                       "url": settings.delayTestURL,
                                       "timeout": settings.delayTimeoutSeconds * 1000]
-        let root: [String: Any]? = await withTaskGroup(of: [String: Any]?.self) { group in
-            group.addTask { await self.commandJSON(command) }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: UInt64(max(1, settings.delayTimeoutSeconds)) * 1_000_000_000)
-                return nil
-            }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
-        }
+        let root = await commandJSON(command,
+                                     timeout: TimeInterval(max(1, settings.delayTimeoutSeconds) + 3),
+                                     serialized: false)
         guard let root,
               let delay = (root["delay"] as? NSNumber)?.intValue, delay > 0 else {
+            measuredDelays[node] = 0
             proxies.nodes[node]?.delay = 0
             return nil
         }
+        measuredDelays[node] = delay
         proxies.nodes[node]?.delay = delay
         return delay
+    }
+
+    /// 全部测速（连接态内核 URLTest / 未连接 TCP），带进度、可取消（取消外层 Task）
+    func testAll(names: [String],
+                 endpoints: [String: LocalProxies.Endpoint],
+                 settings: AppSettings) async {
+        let targets = names.filter { !$0.isEmpty }
+        guard !targets.isEmpty else { return }
+        testProgress = (0, targets.count)
+        defer { testProgress = nil }
+        let limit = max(1, min(settings.delayConcurrency, 32))
+        await withTaskGroup(of: Void.self) { group in
+            var iterator = targets.makeIterator()
+            var done = 0
+            func enqueue(_ name: String) {
+                group.addTask { [weak self] in
+                    guard let self, !Task.isCancelled else { return }
+                    if self.isConnected {
+                        _ = await self.testDelay(node: name, settings: settings)
+                    } else if let endpoint = endpoints[name] {
+                        let delay = await Self.tcpConnectDelay(
+                            host: endpoint.host, port: endpoint.port,
+                            timeoutSeconds: max(1, settings.delayTimeoutSeconds)) ?? 0
+                        self.offlineDelays[name] = delay
+                        self.measuredDelays[name] = delay
+                    } else {
+                        self.measuredDelays[name] = 0
+                    }
+                }
+            }
+            for _ in 0..<limit {
+                guard let name = iterator.next() else { break }
+                enqueue(name)
+            }
+            for await _ in group {
+                done += 1
+                testProgress = (done, targets.count)
+                if Task.isCancelled { group.cancelAll(); continue }
+                if let name = iterator.next() { enqueue(name) }
+            }
+        }
+        if isConnected { await refreshProxies() }
     }
 
     /// 把未连接时存下的组内选择下发内核（组/节点不存在则跳过）
@@ -318,6 +390,7 @@ final class TunnelManager: ObservableObject {
             }
             for await (name, delay) in group {
                 offlineDelays[name] = delay
+                measuredDelays[name] = delay
                 if let item = iterator.next() {
                     group.addTask {
                         (item.name, await Self.tcpConnectDelay(host: item.endpoint.host,
@@ -393,7 +466,8 @@ final class TunnelManager: ObservableObject {
         let diagnostics = "== 诊断 ==\n\(TunnelIdentifiers.diagnosticText)\n"
             + "当前 VPN 配置 providerBundleIdentifier：\(providerID)\n"
             + "隧道状态：\(status.rawValue)\n"
-            + (UserDefaults.standard.string(forKey: "lastConfigDiagnostic") ?? "覆写层：尚无记录")
+            + (UserDefaults.standard.string(forKey: "lastConfigDiagnostic") ?? "覆写层：尚无记录") + "\n"
+            + (lastStatsDiagnostic ?? "统计：尚无采样（连接后每秒采样一次）")
         if !isConnected {
             var parts: [String] = [diagnostics]
             if let lastFailureRecord {
@@ -445,48 +519,71 @@ final class TunnelManager: ObservableObject {
 
     private func startPolling() {
         pollTask?.cancel()
+        lastTotals = nil
         pollTask = Task { [weak self] in
-            await self?.refreshProxies()
+            var tick = 0
             while !Task.isCancelled {
+                // 统计优先：先 pollOnce 再刷节点，节点刷新慢/失败不挡速率
                 await self?.pollOnce()
+                if tick % 5 == 0 {
+                    Task { [weak self] in await self?.refreshProxies() }
+                }
+                tick += 1
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
         }
     }
 
     private func pollOnce() async {
-        if let root = await commandJSON(["cmd": "traffic"]) {
-            // 容错键名：up/down/upTotal/downTotal 或 upload/download/...
-            func value(_ keys: [String]) -> Int64 {
-                for key in keys {
-                    if let number = root[key] as? NSNumber { return number.int64Value }
+        guard let root = await commandJSON(["cmd": "stats"]) else {
+            noteStatsDiagnostic("统计：stats 消息无响应（超时或未连接）status=\(status.rawValue)")
+            return
+        }
+        func value(_ keys: [String]) -> Int64 {
+            for key in keys {
+                if let number = root[key] as? NSNumber { return number.int64Value }
+            }
+            return 0
+        }
+        var upRate = value(["up", "upload", "uploadRate"])
+        var downRate = value(["down", "download", "downloadRate"])
+        let upTotal = value(["upTotal", "uploadTotal"])
+        let downTotal = value(["downTotal", "downloadTotal"])
+        let rateFresh = value(["rateFresh"])
+        // 内核瞬时速率可能为 0/不新鲜：用总量差分兜底
+        let now = Date()
+        if let last = lastTotals {
+            let dt = now.timeIntervalSince(last.at)
+            if dt > 0.2 {
+                if upRate == 0, upTotal > last.up {
+                    upRate = Int64(Double(upTotal - last.up) / dt)
                 }
-                return 0
-            }
-            let upRate = value(["up", "upload", "uploadRate"])
-            let downRate = value(["down", "download", "downloadRate"])
-            let upTotal = value(["upTotal", "uploadTotal"])
-            let downTotal = value(["downTotal", "downloadTotal"])
-            traffic = TrafficSnapshot(uploadTotal: upTotal, downloadTotal: downTotal,
-                                      uploadRate: upRate, downloadRate: downRate,
-                                      connections: traffic.connections)
-        }
-        if let root = await commandJSON(["cmd": "connections"]) {
-            if let list = root["connections"] as? [Any] {
-                traffic.connections = list.count
-            }
-            // connections 里若带总量且 traffic 没给，用它补
-            if traffic.uploadTotal == 0, let up = (root["uploadTotal"] as? NSNumber)?.int64Value {
-                traffic.uploadTotal = up
-            }
-            if traffic.downloadTotal == 0, let down = (root["downloadTotal"] as? NSNumber)?.int64Value {
-                traffic.downloadTotal = down
+                if downRate == 0, downTotal > last.down {
+                    downRate = Int64(Double(downTotal - last.down) / dt)
+                }
             }
         }
-        if let root = await commandJSON(["cmd": "status"]),
-           let modeRaw = (root["mode"] as? String) ?? (root["Mode"] as? String),
+        if upTotal > 0 || downTotal > 0 {
+            lastTotals = (upTotal, downTotal, now)
+        }
+        traffic = TrafficSnapshot(uploadTotal: upTotal, downloadTotal: downTotal,
+                                  uploadRate: max(upRate, 0), downloadRate: max(downRate, 0),
+                                  connections: Int(value(["connections"])))
+        if let modeRaw = root["mode"] as? String, !modeRaw.isEmpty,
            let parsed = ProxyMode(rawValue: modeRaw.lowercased()) {
             mode = parsed
         }
+        noteStatsDiagnostic(
+            "统计：up=\(upRate) down=\(downRate) upTotal=\(upTotal) downTotal=\(downTotal) "
+            + "connections=\(traffic.connections) rateFresh=\(rateFresh) "
+            + "trafficKeys=[\(root["trafficKeys"] as? String ?? "?")] "
+            + "connectionsKeys=[\(root["connectionsKeys"] as? String ?? "?")]")
+    }
+
+    private func noteStatsDiagnostic(_ text: String) {
+        // 只在变化时落盘，避免每秒写 UserDefaults
+        guard lastStatsDiagnostic != text else { return }
+        lastStatsDiagnostic = text
+        UserDefaults.standard.set(text, forKey: "lastStatsDiagnostic")
     }
 }
