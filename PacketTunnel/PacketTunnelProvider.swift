@@ -33,6 +33,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         guard let yaml = configuration?["configYAML"] as? String, !yaml.isEmpty else {
             throw ExtensionCore.CoreError.noConfiguration
         }
+        core.controllerPort = (configuration?["controllerPort"] as? NSNumber)?.intValue ?? 0
+        core.controllerSecret = configuration?["secret"] as? String ?? ""
         core.hideVPNIcon = configuration?["hideVPNIcon"] as? Bool ?? false
         core.allowLan = configuration?["allowLan"] as? Bool ?? false
         core.fallbackYAML = configuration?["fallbackYAML"] as? String
@@ -114,6 +116,8 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
     private var inFlightKernelCmds: Set<String> = []
 
     weak var provider: PacketTunnelProvider?
+    var controllerPort = 0
+    var controllerSecret = ""
     var hideVPNIcon = false
     var allowLan = false
     /// 覆写配置被内核拒绝时的兜底（订阅原文净化版）
@@ -221,6 +225,7 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
 
         ClashSetAllowLanPermitted(allowLan)
         ClashSetLogBatchWriter(logBatchWriter)
+        applyRemoteControl()
 
         guard let service = ClashNewService(self, &error) else {
             let reason = error?.localizedDescription ?? "NewService 返回 nil"
@@ -252,6 +257,7 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
                     "覆写配置被拒：\(error.localizedDescription)；订阅原文兜底也被拒：\(fallbackError.localizedDescription)")
             }
         }
+        applyRemoteControl()
         cachedCoreVersion = ClashVersion()
         appendLog("tunnel started core=\(cachedCoreVersion) status=\(self.service?.status() ?? "?") \(processTag)")
     }
@@ -267,6 +273,30 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
             throw CoreError.coreRefused(outcome.message.isEmpty
                 ? "内核拒绝配置（\(outcome.errorClass)）" : outcome.message)
         }
+    }
+
+    /// 内核包装层会剥掉配置里的 external-controller（参照工程靠
+    /// ClashApplyRemoteControl 单独开本地 controller）。mode=local 只绑
+    /// 127.0.0.1，主 App 经 REST 拿统计/测速/选节点，不依赖 provider 消息。
+    func applyRemoteControl() {
+        guard controllerPort > 0 else {
+            appendLog("remoteControl skipped: no controllerPort in providerConfiguration")
+            return
+        }
+        let settings: [String: Any] = [
+            "mode": "local",
+            "httpPort": controllerPort,
+            "tlsPort": controllerPort + 10000,
+            "secret": controllerSecret,
+            "certificatePEM": "",
+            "privateKeyPEM": "",
+            "fingerprint": "",
+            "generation": 1,
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: settings),
+              let json = String(data: data, encoding: .utf8) else { return }
+        let status = ClashApplyRemoteControl(json)
+        appendLog("remoteControl apply port=\(controllerPort) status=\(status.prefix(240))")
     }
 
     func stop() {
@@ -443,6 +473,7 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
             }
             guard let service else { return jsonError("内核未运行") }
             ClashSetAllowLanPermitted(allowLan)
+            applyRemoteControl()
             let outcome = service.reloadClassified(yaml)
             guard let outcome else { return jsonError("内核重载无返回（reloadClassified outcome nil）") }
             if !outcome.errorClass.isEmpty,

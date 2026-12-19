@@ -129,11 +129,16 @@ final class TunnelManager: ObservableObject {
 
     /// 查询出口 IP：App 流量经隧道出去，境外查询端点多路兜底，
     /// 规则模式下境外域名一般走代理组；失败显示可重试，不编造。
+    private var exitIPGeneration = 0
     func refreshExitIP() async {
         guard isConnected else { exitIPText = nil; return }
-        guard !exitIPLoading else { return }
+        // 切节点/模式后旧地区立即作废，显示查询中，不拿旧值误导；
+        // 代次计数让新查询能顶掉进行中的旧查询
+        exitIPGeneration += 1
+        let generation = exitIPGeneration
+        exitIPText = nil
         exitIPLoading = true
-        defer { exitIPLoading = false }
+        defer { if generation == exitIPGeneration { exitIPLoading = false } }
         // 给切节点/切模式后的路由一点生效时间
         try? await Task.sleep(nanoseconds: 600_000_000)
         let endpoints = [
@@ -157,6 +162,7 @@ final class TunnelManager: ObservableObject {
                 let city = root["city"] as? String ?? ""
                 let place = [country, city].filter { !$0.isEmpty }
                     .joined(separator: " ")
+                guard generation == exitIPGeneration else { return }
                 exitIPText = place.isEmpty ? ip : "\(ip) · \(place)"
                 return
             }
@@ -169,11 +175,12 @@ final class TunnelManager: ObservableObject {
             }
             if let ip = fields["ip"], !ip.isEmpty {
                 let loc = fields["loc"] ?? ""
+                guard generation == exitIPGeneration else { return }
                 exitIPText = loc.isEmpty ? ip : "\(ip) · \(loc)"
                 return
             }
         }
-        exitIPText = "查询失败，点按重试"
+        if generation == exitIPGeneration { exitIPText = "查询失败，点按重试" }
     }
 
     /// 连接中切换配置：经 provider 消息让扩展 reload 内核，不断隧道。
@@ -211,8 +218,14 @@ final class TunnelManager: ObservableObject {
         let id: (NETunnelProviderManager) -> String? = {
             ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier
         }
-        return managers.first(where: { id($0) == tunnelBundleID })
-            ?? managers.first(where: { TunnelIdentifiers.matches(id($0)) })
+        // 优先已连接的那个：多份配置并存时对未连接 session 发
+        // sendProviderMessage 会被系统立即以空数据回调（0ms 回空）
+        let matching = managers.filter {
+            id($0) == tunnelBundleID || TunnelIdentifiers.matches(id($0))
+        }
+        return matching.first(where: {
+            $0.connection.status == .connected || $0.connection.status == .reasserting
+        }) ?? matching.first
     }
 
     /// 全量错误记录：domain/code/userInfo 原文，不只本地化一句
@@ -369,7 +382,10 @@ final class TunnelManager: ObservableObject {
     // MARK: - 节点 / 模式 / 测速
 
     func refreshProxies() async {
-        guard let root = await commandJSON(["cmd": "proxies"]) else { return }
+        // REST 主通道（provider 消息真机回空），失败再走 provider
+        var root = await restJSON(path: "/proxies")
+        if root == nil { root = await commandJSON(["cmd": "proxies"]) }
+        guard let root else { return }
         // ClashProxiesJSON 与 controller /proxies 同构：{"proxies": {name: {...}}}
         // 容错：也接受顶层直接是 proxies 字典
         let dict = (root["proxies"] as? [String: [String: Any]]) ?? root as? [String: [String: Any]] ?? [:]
@@ -406,15 +422,24 @@ final class TunnelManager: ObservableObject {
     }
 
     func select(group: String, node: String) async {
-        _ = await sendCommand(["cmd": "select", "group": group, "name": node])
+        let encoded = group.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? group
+        if await !restWrite(path: "/proxies/\(encoded)", method: "PUT", body: ["name": node]) {
+            let encoded = group.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? group
+            if await !restWrite(path: "/proxies/\(encoded)", method: "PUT", body: ["name": node]) {
+                _ = await sendCommand(["cmd": "select", "group": group, "name": node])
+            }
+        }
         await refreshProxies()
+        if isConnected { Task { await refreshExitIP() } }
     }
 
     func setMode(_ newMode: ProxyMode) async {
         mode = newMode
         UserDefaults.standard.set(newMode.rawValue, forKey: "proxyMode")
         guard isConnected else { return }
-        _ = await sendCommand(["cmd": "setMode", "mode": newMode.rawValue])
+        if await !restWrite(path: "/configs", method: "PATCH", body: ["mode": newMode.rawValue]) {
+            _ = await sendCommand(["cmd": "setMode", "mode": newMode.rawValue])
+        }
     }
 
     /// 单节点内核测速（串行链单条消息）。内核 ClashURLTest 固定 5 秒超时、
@@ -423,17 +448,16 @@ final class TunnelManager: ObservableObject {
     func testDelay(node: String, settings: AppSettings) async -> Int? {
         let command: [String: Any] = ["cmd": "urltest", "name": node,
                                       "url": settings.delayTestURL]
-        let wait = TimeInterval(max(5, settings.delayTimeoutSeconds) + 3)
-        let root = await commandJSON(command, timeout: wait)
-        var rawDelay = (root?["delay"] as? NSNumber)?.intValue
-        let elapsed = (root?["elapsedMs"] as? NSNumber)?.intValue ?? -1
-        var via = "provider"
-        if rawDelay == nil || (root?["error"] as? String) != nil {
-            // provider 通道无响应/看门狗：走 controller REST delay 兜底
-            if let restDelay = await restDelay(node: node, settings: settings) {
-                rawDelay = restDelay
-                via = "REST兜底"
-            }
+        // REST 主通道（provider 消息真机回空），失败再走 provider
+        var rawDelay = await restDelay(node: node, settings: settings)
+        var elapsed = -1
+        var via = "REST"
+        if rawDelay == nil {
+            let wait = TimeInterval(max(5, settings.delayTimeoutSeconds) + 3)
+            let root = await commandJSON(command, timeout: wait)
+            rawDelay = (root?["delay"] as? NSNumber)?.intValue
+            elapsed = (root?["elapsedMs"] as? NSNumber)?.intValue ?? -1
+            via = "provider兜底"
         }
         if !suppressTestDiagnostic {
             noteTestDiagnostic("测速：单节点 \(node) delay=\(rawDelay.map(String.init) ?? "无响应") "
@@ -466,7 +490,11 @@ final class TunnelManager: ObservableObject {
         testProgress = (0, targets.count)
         defer { testProgress = nil }
         if isConnected {
-            await testAllSweep(targets: targets, settings: settings)
+            if await restJSON(path: "/version") != nil {
+                await testAllREST(targets: targets, settings: settings)
+            } else {
+                await testAllSweep(targets: targets, settings: settings)
+            }
             await refreshProxies()
             return
         }
@@ -501,6 +529,37 @@ final class TunnelManager: ObservableObject {
         }
         noteTestDiagnostic("测速：TCP 共 \(targets.count) 个，"
             + "成功 \(targets.filter { (measuredDelays[$0] ?? 0) > 0 }.count) 个")
+    }
+
+    /// 连接态全部测速主通道：controller REST delay 并发（上限 10）
+    private func testAllREST(targets: [String], settings: AppSettings) async {
+        let width = max(1, min(settings.delayConcurrency, 10))
+        let timeoutLimit = max(1, settings.delayTimeoutSeconds) * 1000
+        await withTaskGroup(of: (String, Int).self) { group in
+            var iterator = targets.makeIterator()
+            var done = 0
+            func enqueue(_ name: String) {
+                group.addTask { [weak self] in
+                    guard let self, !Task.isCancelled else { return (name, 0) }
+                    let raw = await self.restDelay(node: name, settings: settings) ?? 0
+                    return (name, (raw > 0 && raw <= timeoutLimit) ? raw : 0)
+                }
+            }
+            for _ in 0..<width {
+                guard let name = iterator.next() else { break }
+                enqueue(name)
+            }
+            for await (name, delay) in group {
+                measuredDelays[name] = delay
+                proxies.nodes[name]?.delay = delay
+                done += 1
+                testProgress = (done, targets.count)
+                if Task.isCancelled { group.cancelAll(); continue }
+                if let next = iterator.next() { enqueue(next) }
+            }
+        }
+        let okCount = targets.filter { (measuredDelays[$0] ?? 0) > 0 }.count
+        noteTestDiagnostic("测速：REST 共 \(targets.count) 个 width=\(width) 成功 \(okCount) 个 url=\(settings.delayTestURL)")
     }
 
     /// 连接态全部测速：扩展内 sweep 并发（上限 10，参照内核准入 interactive=16），
@@ -584,7 +643,10 @@ final class TunnelManager: ObservableObject {
         for (group, node) in selections {
             guard let proxyGroup = proxies.groups.first(where: { $0.name == group }),
                   proxyGroup.isSelectable, proxyGroup.members.contains(node) else { continue }
-            _ = await sendCommand(["cmd": "select", "group": group, "name": node])
+            let encoded = group.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? group
+            if await !restWrite(path: "/proxies/\(encoded)", method: "PUT", body: ["name": node]) {
+                _ = await sendCommand(["cmd": "select", "group": group, "name": node])
+            }
         }
         await refreshProxies()
     }
@@ -696,7 +758,15 @@ final class TunnelManager: ObservableObject {
                 helloLine = "通道探活 hello：无回包（通道/会话层问题，非内核）"
             }
         }
+        let allManagers = (try? await NETunnelProviderManager.loadAllFromPreferences()) ?? []
+        let managersSummary = allManagers.map { m -> String in
+            let pid = (m.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier ?? "?"
+            return "[\(m.localizedDescription ?? "?") \(pid) status=\(m.connection.status.rawValue)]"
+        }.joined(separator: " ")
+        let sessionStatus = (manager?.connection as? NETunnelProviderSession)?.status.rawValue ?? -1
         let diagnostics = "== 诊断 ==\n\(TunnelIdentifiers.diagnosticText)\n"
+            + "VPN 配置数：\(allManagers.count) \(managersSummary)\n"
+            + "当前 session 状态：\(sessionStatus)\n"
             + "当前 VPN 配置 providerBundleIdentifier：\(providerID)\n"
             + "隧道状态：\(status.rawValue)\n"
             + (UserDefaults.standard.string(forKey: "lastConfigDiagnostic") ?? "覆写层：尚无记录") + "\n"
@@ -830,6 +900,25 @@ final class TunnelManager: ObservableObject {
         }
     }
 
+    /// REST 写请求（PUT/PATCH）：选节点/切模式主通道，provider 消息兜底
+    private func restWrite(path: String, method: String, body: [String: Any]) async -> Bool {
+        let (port, secret) = controllerEndpoint()
+        guard port > 0, let url = URL(string: "http://127.0.0.1:\(port)\(path)") else { return false }
+        var request = URLRequest(url: url, timeoutInterval: 4)
+        request.httpMethod = method
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if !secret.isEmpty {
+            request.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
+        }
+        request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 4
+        guard let (_, response) = try? await URLSession(configuration: config).data(for: request),
+              let code = (response as? HTTPURLResponse)?.statusCode,
+              (200..<300).contains(code) else { return false }
+        return true
+    }
+
     private func restConnections() async
         -> (upTotal: Int64, downTotal: Int64, connections: Int)? {
         guard let root = await restJSON(path: "/connections") else { return nil }
@@ -858,6 +947,33 @@ final class TunnelManager: ObservableObject {
     }
 
     private func pollOnce() async {
+        // REST 主通道：/connections 总量+连接数，速率靠总量差分；
+        // provider stats 仅在 REST 不通时兜底（真机 provider 回空）
+        if let rest = await restConnections() {
+            let now = Date()
+            var upRate: Int64 = 0
+            var downRate: Int64 = 0
+            if let last = lastTotals {
+                let dt = now.timeIntervalSince(last.at)
+                if dt > 0.2 {
+                    if rest.upTotal > last.up { upRate = Int64(Double(rest.upTotal - last.up) / dt) }
+                    if rest.downTotal > last.down { downRate = Int64(Double(rest.downTotal - last.down) / dt) }
+                }
+            }
+            lastTotals = (rest.upTotal, rest.downTotal, now)
+            traffic = TrafficSnapshot(uploadTotal: rest.upTotal, downloadTotal: rest.downTotal,
+                                      uploadRate: upRate, downloadRate: downRate,
+                                      connections: rest.connections)
+            uploadHistory = Array((uploadHistory + [upRate]).suffix(30))
+            downloadHistory = Array((downloadHistory + [downRate]).suffix(30))
+            let diag = "统计：来源=REST up=\(upRate) down=\(downRate) upTotal=\(rest.upTotal) "
+                + "downTotal=\(rest.downTotal) connections=\(rest.connections) status=\(status.rawValue)"
+            if lastStatsDiagnostic != diag {
+                lastStatsDiagnostic = diag
+                UserDefaults.standard.set(diag, forKey: "lastStatsDiagnostic")
+            }
+            return
+        }
         let root = await commandJSON(["cmd": "stats"])
         func value(_ keys: [String]) -> Int64 {
             for key in keys {

@@ -11,11 +11,13 @@ struct HomeView: View {
     @State private var busy = false
     @State private var showQuickSwitch = false
     @State private var refreshing = false
+    @State private var refreshNote: String?
+    @State private var refreshSpin = false
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 10) {
+                VStack(spacing: 8) {
                     homeHeader
                     pastelPanel
                     rateCard
@@ -29,7 +31,7 @@ struct HomeView: View {
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 12)
-                .padding(.bottom, 124)
+                .padding(.bottom, 156)
                 .frame(maxWidth: 680)
                 .frame(maxWidth: .infinity)
             }
@@ -164,7 +166,7 @@ struct HomeView: View {
     private var regionCoordinate: (lon: Double, lat: Double)? {
         let coords: [String: (Double, Double)] = [
             "sg": (104, 1), "hk": (114, 22), "tw": (121, 24), "jp": (138, 37),
-            "us": (-98, 39), "kr": (128, 37), "gb": (-2, 54), "de": (10, 51),
+            "us": (-98, 39), "kr": (127.5, 36.5), "gb": (-2, 54), "de": (10, 51),
             "fr": (2, 47), "ca": (-102, 57), "au": (134, -25), "cn": (105, 35),
             "in": (78, 21), "nl": (5, 52), "tr": (35, 39), "ru": (90, 60),
             "th": (101, 16), "vn": (108, 16), "my": (102, 4), "id": (118, -2),
@@ -503,16 +505,23 @@ struct HomeView: View {
                         Button {
                             Task { await refresh(profile) }
                         } label: {
-                            if refreshing {
-                                ProgressView()
-                            } else {
-                                Image(systemName: "arrow.clockwise")
-                                    .foregroundStyle(Theme.foreground(scheme))
-                            }
+                            Image(systemName: "arrow.clockwise")
+                                .foregroundStyle(Theme.foreground(scheme))
+                                .rotationEffect(.degrees(refreshSpin ? 360 : 0))
+                                .animation(refreshing
+                                    ? .linear(duration: 0.8).repeatForever(autoreverses: false)
+                                    : .default, value: refreshSpin)
+                                .frame(width: 32, height: 32)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .disabled(refreshing)
                     }
+                }
+                if let refreshNote {
+                    Text(refreshNote)
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(refreshNote.hasPrefix("刷新失败") ? .red : .secondary)
                 }
                 if profile.kind == .manual {
                     Text(verbatim: "手动节点 \(store.manualNodes.count) 个")
@@ -560,16 +569,22 @@ struct HomeView: View {
     }
 
     private func refresh(_ profile: Subscription) async {
+        guard !refreshing else { return }
         refreshing = true
-        defer { refreshing = false }
+        refreshSpin = true
+        refreshNote = "正在更新订阅…"
+        defer { refreshing = false; refreshSpin = false }
         do {
             try await store.refresh(profile)
+            var note = "已更新 \(DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .short))"
             if tunnel.isConnected, let updated = store.selected {
-                _ = await tunnel.reload(subscription: updated, settings: settingsStore.settings,
-                                        selections: store.savedSelections(profileID: updated.id))
+                let ok = await tunnel.reload(subscription: updated, settings: settingsStore.settings,
+                                             selections: store.savedSelections(profileID: updated.id))
+                if !ok { note += "（节点已更新，热切换未生效，断开重连后生效）" }
             }
+            refreshNote = note
         } catch {
-            tunnel.lastError = "刷新失败：\(error.localizedDescription)"
+            refreshNote = "刷新失败：\(error.localizedDescription)"
         }
     }
 
