@@ -767,6 +767,7 @@ final class TunnelManager: ObservableObject {
         let diagnostics = "== 诊断 ==\n\(TunnelIdentifiers.diagnosticText)\n"
             + "VPN 配置数：\(allManagers.count) \(managersSummary)\n"
             + "当前 session 状态：\(sessionStatus)\n"
+            + "路由模式：\(UserDefaults.standard.bool(forKey: "hideVPNIcon") ? "拆分/1（隐藏 VPN 图标，重连生效）" : "默认路由")\n"
             + "当前 VPN 配置 providerBundleIdentifier：\(providerID)\n"
             + "隧道状态：\(status.rawValue)\n"
             + (UserDefaults.standard.string(forKey: "lastConfigDiagnostic") ?? "覆写层：尚无记录") + "\n"

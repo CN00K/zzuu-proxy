@@ -597,12 +597,21 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
             let included = collectV4Routes(options.getInet4RouteAddress())
             // 隐藏 VPN 图标：不用默认路由，拆成两个 /1 覆盖全网，
             // iOS 不再判定为全隧道，状态栏不显示 VPN 图标
-            ipv4.includedRoutes = included.isEmpty
-                ? (hideVPNIcon
-                    ? [NEIPv4Route(destinationAddress: "0.0.0.0", subnetMask: "128.0.0.0"),
-                       NEIPv4Route(destinationAddress: "128.0.0.0", subnetMask: "128.0.0.0")]
-                    : [NEIPv4Route(destinationAddress: "0.0.0.0", subnetMask: "0.0.0.0")])
-                : included
+            // 内核通常回默认路由 0.0.0.0/0（included 非空），旧版只在
+            // included 为空时拆分，隐藏开关实际没生效。开启时把默认
+            // 路由替换成两个 /1，其余路由保留。
+            if hideVPNIcon {
+                var routes = included.filter {
+                    !($0.destinationAddress == "0.0.0.0" && $0.destinationSubnetMask == "0.0.0.0")
+                }
+                routes += [NEIPv4Route(destinationAddress: "0.0.0.0", subnetMask: "128.0.0.0"),
+                           NEIPv4Route(destinationAddress: "128.0.0.0", subnetMask: "128.0.0.0")]
+                ipv4.includedRoutes = routes
+            } else {
+                ipv4.includedRoutes = included.isEmpty
+                    ? [NEIPv4Route(destinationAddress: "0.0.0.0", subnetMask: "0.0.0.0")]
+                    : included
+            }
             ipv4.excludedRoutes = collectV4Routes(options.getInet4RouteExcludeAddress())
             settings.ipv4Settings = ipv4
         }
@@ -619,19 +628,23 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
         if !v6Addresses.isEmpty {
             let ipv6 = NEIPv6Settings(addresses: v6Addresses, networkPrefixLengths: v6Prefixes)
             let included = collectV6Routes(options.getInet6RouteAddress())
-            ipv6.includedRoutes = included.isEmpty
-                ? (hideVPNIcon
-                    ? [NEIPv6Route(destinationAddress: "::", networkPrefixLength: 1),
-                       NEIPv6Route(destinationAddress: "8000::", networkPrefixLength: 1)]
-                    : [NEIPv6Route(destinationAddress: "::", networkPrefixLength: 0)])
-                : included
+            if hideVPNIcon {
+                var routes = included.filter { $0.destinationNetworkPrefixLength.intValue != 0 }
+                routes += [NEIPv6Route(destinationAddress: "::", networkPrefixLength: 1),
+                           NEIPv6Route(destinationAddress: "8000::", networkPrefixLength: 1)]
+                ipv6.includedRoutes = routes
+            } else {
+                ipv6.includedRoutes = included.isEmpty
+                    ? [NEIPv6Route(destinationAddress: "::", networkPrefixLength: 0)]
+                    : included
+            }
             ipv6.excludedRoutes = collectV6Routes(options.getInet6RouteExcludeAddress())
             settings.ipv6Settings = ipv6
         }
         pathLock.lock()
         ownTunnelAddresses = Set(v4Addresses + v6Addresses)
         pathLock.unlock()
-        appendLog("openTun settings built mtu=\(mtu) dns=\(dnsBox.value) v4=\(v4Addresses) v6=\(v6Addresses)")
+        appendLog("openTun settings built mtu=\(mtu) dns=\(dnsBox.value) v4=\(v4Addresses) v6=\(v6Addresses) routeMode=\(hideVPNIcon ? "拆分/1(隐藏图标)" : "默认路由")")
 
         // openTun 是内核同步回调，阻塞等系统应用网络设置
         let semaphore = DispatchSemaphore(value: 0)

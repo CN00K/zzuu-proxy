@@ -110,22 +110,8 @@ struct SettingsView: View {
                 RowDivider()
                 toggleRow(icon: "timer", title: "统一延迟", isOn: $settingsStore.settings.unifiedDelay)
                 RowDivider()
-                HStack {
-                    SettingRow(icon: "app.badge", title: "进程匹配",
-                               subtitle: "iOS 上通常无效，保留开关")
-                    Spacer()
-                    Picker("进程匹配", selection: $settingsStore.settings.processMatch) {
-                        Text("关").tag("off")
-                        Text("严格").tag("strict")
-                        Text("始终").tag("always")
-                    }
-                    .pickerStyle(.menu)
-                    .tint(Theme.foreground(scheme))
-                }
-                .padding(16)
-                RowDivider()
                 toggleRow(icon: "eye.slash", title: "隐藏 VPN 图标",
-                          subtitle: "拆分默认路由实现，重连生效",
+                          subtitle: "拆分默认路由实现，断开重连后生效",
                           isOn: $settingsStore.settings.hideVPNIcon)
             }
         }
