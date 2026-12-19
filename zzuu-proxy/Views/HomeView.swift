@@ -15,7 +15,7 @@ struct HomeView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 16) {
+                VStack(spacing: 13) {
                     homeHeader
                     pastelPanel
                     rateCard
@@ -28,7 +28,7 @@ struct HomeView: View {
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 12)
-                .padding(.bottom, 96)
+                .padding(.bottom, 112)
                 .frame(maxWidth: 680)
                 .frame(maxWidth: .infinity)
             }
@@ -68,14 +68,11 @@ struct HomeView: View {
                 Text(appVersion)
                     .font(.caption.monospaced()).tracking(1)
                     .foregroundStyle(.secondary)
-                RoundedRectangle(cornerRadius: 3)
-                    .stroke(Theme.foreground(scheme).opacity(0.7), lineWidth: 1.2)
-                    .frame(width: 15, height: 15)
             }
             Rectangle().fill(Theme.foreground(scheme).opacity(0.85)).frame(height: 1)
             HStack(alignment: .bottom, spacing: 12) {
                 Text("首页")
-                    .font(.system(size: 44, weight: .bold))
+                    .font(.system(size: 40, weight: .bold))
                     .lineLimit(1).minimumScaleFactor(0.7)
                     .foregroundStyle(Theme.foreground(scheme))
                 VStack(alignment: .leading, spacing: 2) {
@@ -150,14 +147,24 @@ struct HomeView: View {
         if let code = regionCode { return "\(code.uppercased()) NODE · LOW LATENCY" }
         return "ZZUU NODE · LOW LATENCY"
     }
+    /// 地区代表坐标（经度, 纬度）：定位点与坐标小字共用，粗坐标不冒充城市精确值
+    private var regionCoordinate: (lon: Double, lat: Double)? {
+        let coords: [String: (Double, Double)] = [
+            "sg": (104, 1), "hk": (114, 22), "tw": (121, 24), "jp": (138, 37),
+            "us": (-98, 39), "kr": (128, 37), "gb": (-2, 54), "de": (10, 51),
+            "fr": (2, 47), "ca": (-102, 57), "au": (134, -25), "cn": (105, 35),
+            "in": (78, 21), "nl": (5, 52), "tr": (35, 39), "ru": (90, 60),
+            "th": (101, 16), "vn": (108, 16), "my": (102, 4), "id": (118, -2),
+            "ph": (122, 13), "ae": (54, 24), "br": (-52, -10),
+        ]
+        guard let code = regionCode, let pair = coords[code] else { return nil }
+        return (lon: pair.0, lat: pair.1)
+    }
     private var coordinateLabel: String {
-        let coords = ["sg": "01.3521° N\n103.8198° E", "hk": "22.3193° N\n114.1694° E",
-                      "tw": "25.0330° N\n121.5654° E", "jp": "35.6762° N\n139.6503° E",
-                      "us": "37.7749° N\n122.4194° W", "kr": "37.5665° N\n126.9780° E",
-                      "gb": "51.5074° N\n0.1278° W", "de": "52.5200° N\n13.4050° E",
-                      "au": "33.8688° S\n151.2093° E", "cn": "31.2304° N\n121.4737° E"]
-        if let code = regionCode, let text = coords[code] { return text }
-        return "ZZUU-PROXY\nNODE"
+        guard let coord = regionCoordinate else { return "ZZUU-PROXY\nNODE" }
+        let latText = coord.lat >= 0 ? "\(Int(coord.lat))° N" : "\(Int(-coord.lat))° S"
+        let lonText = coord.lon >= 0 ? "\(Int(coord.lon))° E" : "\(Int(-coord.lon))° W"
+        return "\(latText)\n\(lonText)"
     }
     private var protocolLabel: String {
         if let type = effective.snapshot.nodes[currentNodeName]?.type, !type.isEmpty {
@@ -169,13 +176,13 @@ struct HomeView: View {
     private var pastelPanel: some View {
         ZStack(alignment: .topLeading) {
             Pastel.gradient
-            GridPaper(lineColor: .white.opacity(0.22), spacing: 26)
+            GridPaper(lineColor: .white.opacity(0.16), spacing: 26)
                 .drawingGroup()
             // 点阵世界地图：铺满右半、裁到右边缘，左淡不压节点名
-            DotMatrixGlobe()
+            DotMatrixGlobe(region: regionCoordinate)
                 .drawingGroup()
                 .allowsHitTesting(false)
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 11) {
                 HStack(spacing: 8) {
                     HStack(spacing: 6) {
                         Circle()
@@ -188,8 +195,9 @@ struct HomeView: View {
                     .background(.white.opacity(0.85), in: Capsule())
                     Text(protocolLabel)
                         .font(.caption2.monospaced())
-                        .tracking(1)
+                        .tracking(0.5)
                         .foregroundStyle(Theme.ink.opacity(0.75))
+                        .lineLimit(1)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
                         .background(.white.opacity(0.45), in: Capsule())
@@ -202,27 +210,29 @@ struct HomeView: View {
                     showQuickSwitch = true
                 } label: {
                     VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 8) {
+                        HStack(spacing: 7) {
                             if store.selected != nil {
-                                FlagView(nodeName: currentNodeName, width: 30)
+                                FlagView(nodeName: currentNodeName, width: 24)
                             }
                             Text(currentNodeName)
-                                .font(.system(size: 30, weight: .bold))
+                                .font(.system(size: 27, weight: .bold))
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.55)
+                                .minimumScaleFactor(0.6)
+                                .layoutPriority(1)
                                 .truncationMode(.tail)
                             Image(systemName: "arrow.up.right")
                                 .font(.caption.weight(.bold))
                                 .foregroundStyle(Theme.accentRed)
-                                .frame(width: 26, height: 26)
+                                .frame(width: 22, height: 22)
                                 .background(.white.opacity(0.85), in: Circle())
                         }
-                        HStack(spacing: 6) {
+                        HStack(spacing: 5) {
                             Image(systemName: "cellularbars")
-                                .font(.caption)
+                                .font(.caption2)
                                 .foregroundStyle(Theme.accentRed)
                             Text(nodeSubtitle)
                                 .font(.subheadline.monospacedDigit())
+                                .lineLimit(1).minimumScaleFactor(0.8)
                                 .foregroundStyle(Theme.ink.opacity(0.75))
                         }
                     }
@@ -247,9 +257,9 @@ struct HomeView: View {
                 .buttonStyle(PaperCapsuleButtonStyle(primary: true, large: true))
                 .disabled(busy || store.selected == nil)
             }
-            .padding(18)
-            .padding(.top, 34)
-            .frame(minHeight: 320, alignment: .topLeading)
+            .padding(.horizontal, 18)
+            .padding(.top, 40)
+            .padding(.bottom, 42)
             // 四角微字（装饰，地区动态）
             VStack {
                 HStack(alignment: .top) {
@@ -270,6 +280,10 @@ struct HomeView: View {
                     VStack(alignment: .trailing, spacing: 8) {
                         Text(coordinateLabel)
                             .multilineTextAlignment(.trailing)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 4)
+                            .background(.white.opacity(0.45),
+                                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         Text("+")
                     }
                 }
@@ -536,6 +550,16 @@ struct Sparkline: View {
     let values: [Int64]
     var body: some View {
         Canvas { context, size in
+            // 无流量：淡灰虚线基线，不画红橙实线冒充进度条
+            if values.allSatisfy({ $0 <= 0 }) {
+                var baseline = Path()
+                baseline.move(to: CGPoint(x: 0, y: size.height - 3))
+                baseline.addLine(to: CGPoint(x: size.width, y: size.height - 3))
+                context.stroke(baseline,
+                               with: .color(Color.secondary.opacity(0.35)),
+                               style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                return
+            }
             let data = values.count >= 2 ? values : [0, 0]
             let peak = max(data.max() ?? 1, 1)
             var path = Path()
