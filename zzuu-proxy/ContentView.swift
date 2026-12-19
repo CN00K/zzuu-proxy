@@ -8,7 +8,7 @@ extension Notification.Name {
 /// 图标/文字颜色同步过渡，页面交叉淡入淡出+方向位移，同一条弹簧曲线。
 /// 页面保活（ZStack 三页常驻，只改透明度/位移）：切页不重建列表、
 /// 不重算点阵地球 Canvas，120fps 下不掉帧。只学动画手感，不用他人素材；
-/// 配色保持 Sharkode 纸感（墨色指示器+玻璃高光）。
+/// 配色保持 Sharkode 纸感原质感（纯黑胶囊指示器，不用玻璃材质）。
 struct ContentView: View {
     @Environment(\.colorScheme) private var scheme
     @State private var tab = 0
@@ -81,16 +81,9 @@ struct ContentView: View {
                         .frame(width: 76, height: 52)
                         .background {
                             if tab == index {
+                                // 原质感：纯黑胶囊（不用玻璃材质），只借滑动形变手感
                                 Capsule()
-                                    .fill(Theme.ink.opacity(0.92))
-                                    .overlay(
-                                        Capsule().fill(
-                                            LinearGradient(
-                                                colors: [.white.opacity(0.22),
-                                                         .white.opacity(0.02)],
-                                                startPoint: .top, endPoint: .bottom)))
-                                    .shadow(color: .black.opacity(0.18),
-                                            radius: 8, y: 3)
+                                    .fill(Theme.ink)
                                     .scaleEffect(x: pillStretched ? 1.22 : 1,
                                                  y: pillStretched ? 0.92 : 1)
                                     .matchedGeometryEffect(id: "tabPill", in: tabPill)
