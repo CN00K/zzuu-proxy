@@ -59,10 +59,24 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
-        // 并发处理：urltest 是阻塞调用，不能堵住 stats/proxies 等消息
+        // 并发处理 + 看门狗竞速：内核 API 若挂死，completion 也必须在限时内
+        // 回调（带 error 的 JSON），杜绝主 App 侧「无响应」无信息状态。
+        // hello 不碰内核，纯通道探活：hello 不回=通道/会话问题，
+        // hello 回而 stats 看门狗=内核 API 挂死，一击区分。
+        let cmd = ExtensionCore.commandName(messageData)
+        let limit = ExtensionCore.watchdogLimit(for: cmd)
+        let gate = ReplyGate()
+        let began = Date()
         DispatchQueue.global(qos: .userInitiated).async { [core] in
             let reply = core.handleMessage(messageData)
-            completionHandler?(reply)
+            core.noteReply(cmd: cmd, elapsedMs: Int(Date().timeIntervalSince(began) * 1000))
+            if gate.claim() { completionHandler?(reply) }
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + limit) { [core] in
+            if gate.claim() {
+                core.noteWatchdog(cmd: cmd, limitSeconds: limit)
+                completionHandler?(core.watchdogReply(cmd: cmd, limitSeconds: limit))
+            }
         }
     }
 }
@@ -83,6 +97,21 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
             }
         }
     }
+
+    /// 扩展进程身份：诊断区分「进程重启过」（pid/boot 变化而隧道仍显示已连接）
+    static let processBoot = Date()
+    static var processID: Int32 { getpid() }
+    var processTag: String {
+        "pid=\(Self.processID) boot=\(ISO8601DateFormatter().string(from: Self.processBoot))"
+    }
+    /// 内核版本缓存（start 后写入）：hello 探活不直调内核 API
+    private var cachedCoreVersion = ""
+    // 最近命令记录（诊断：handleAppMessage 最近命令/耗时/看门狗触发）
+    private let cmdLock = NSLock()
+    private var lastCmd = ""
+    private var lastCmdElapsedMs = -1
+    private var lastWatchdogCmd = ""
+    private var inFlightKernelCmds: Set<String> = []
 
     weak var provider: PacketTunnelProvider?
     var hideVPNIcon = false
@@ -167,7 +196,7 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
             options.ipQueryMode = "config"
             options.tunIPv6Mode = "config"
             options.runtimeProfile = "iosPacketTunnel"
-            options.maxProcs = 1
+            options.maxProcs = 2  // 对齐参照工程 iOS 策略；1 时 Go 调度易被阻塞回调饿死
             options.includeAllNetworks = false
             options.systemDNSServerLines = ClashSystemResolverLines()
             appendLog("ClashSetup begin resolvers=\(options.systemDNSServerLines.isEmpty ? "none" : "present")")
@@ -223,7 +252,8 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
                     "覆写配置被拒：\(error.localizedDescription)；订阅原文兜底也被拒：\(fallbackError.localizedDescription)")
             }
         }
-        appendLog("tunnel started core=\(ClashVersion()) status=\(self.service?.status() ?? "?")")
+        cachedCoreVersion = ClashVersion()
+        appendLog("tunnel started core=\(cachedCoreVersion) status=\(self.service?.status() ?? "?") \(processTag)")
     }
 
     private func startService(_ service: ClashBoxService, yaml: String) throws {
@@ -240,6 +270,7 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
     }
 
     func stop() {
+        syncLog()
         try? service?.close()
         service = nil
         bridge?.stop()
@@ -252,6 +283,7 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
     /// fetchLastDisconnectError 能直接看到，不依赖共享容器
     func noteStartFailure(_ error: Error) {
         appendLog("start failed: \(error.localizedDescription)")
+        syncLog()
     }
 
     func failureSummary(_ headline: String) -> String {
@@ -262,14 +294,83 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
     }
     // MARK: provider 消息（cmd 协议与 Clash-Client ExtensionProvider 一致的子集）
 
+    static func commandName(_ data: Data) -> String {
+        ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["cmd"]
+            as? String ?? "?"
+    }
+
+    static func watchdogLimit(for cmd: String) -> TimeInterval {
+        switch cmd {
+        case "urltest": return 7          // 内核固定 5 秒 + 余量
+        case "reload": return 15
+        default: return 3
+        }
+    }
+
+    func noteReply(cmd: String, elapsedMs: Int) {
+        cmdLock.lock()
+        lastCmd = cmd
+        lastCmdElapsedMs = elapsedMs
+        cmdLock.unlock()
+    }
+
+    func noteWatchdog(cmd: String, limitSeconds: TimeInterval) {
+        cmdLock.lock()
+        lastWatchdogCmd = "\(cmd)@\(Int(limitSeconds))s"
+        cmdLock.unlock()
+        appendLog("watchdog fired cmd=\(cmd) limit=\(Int(limitSeconds))s \(processTag)")
+    }
+
+    func watchdogReply(cmd: String, limitSeconds: TimeInterval) -> Data {
+        jsonObject(["error": "extension watchdog: cmd \(cmd) exceeded \(Int(limitSeconds))s (kernel API hang?)",
+                    "cmd": cmd, "watchdog": true,
+                    "pid": NSNumber(value: Self.processID),
+                    "serviceRunning": service != nil])
+    }
+
+    private var commandDiagnostic: String {
+        cmdLock.lock()
+        defer { cmdLock.unlock() }
+        return "lastCmd=\(lastCmd.isEmpty ? "无" : lastCmd) elapsedMs=\(lastCmdElapsedMs) "
+            + "watchdog=\(lastWatchdogCmd.isEmpty ? "未触发" : lastWatchdogCmd)"
+    }
+
     func handleMessage(_ data: Data) -> Data {
         guard let request = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let cmd = request["cmd"] as? String else {
             return jsonError("bad request")
         }
+        // 内核 JSON 类命令防堆积：上一条同类还没返回（疑似挂死）就立即回
+        // error，不再新开线程进内核，避免扩展线程池被挂死调用耗尽
+        let kernelJSONCmds: Set<String> = ["stats", "traffic", "connections", "proxies", "logs", "status"]
+        var guardedCmd: String?
+        if kernelJSONCmds.contains(cmd) {
+            cmdLock.lock()
+            let busy = inFlightKernelCmds.contains(cmd)
+            if !busy { inFlightKernelCmds.insert(cmd) }
+            cmdLock.unlock()
+            if busy {
+                return jsonObject(["error": "kernel busy: previous \(cmd) still in flight",
+                                   "cmd": cmd, "pid": NSNumber(value: Self.processID)])
+            }
+            guardedCmd = cmd
+        }
+        defer {
+            if let guardedCmd {
+                cmdLock.lock()
+                inFlightKernelCmds.remove(guardedCmd)
+                cmdLock.unlock()
+            }
+        }
         switch cmd {
         case "hello":
-            return jsonObject(["coreVersion": ClashVersion(), "ok": true])
+            // 纯通道探活：不调任何内核 API，只回进程身份与 service 真实状态
+            return jsonObject(["coreVersion": cachedCoreVersion, "ok": true,
+                               "pid": NSNumber(value: Self.processID),
+                               "boot": ISO8601DateFormatter().string(from: Self.processBoot),
+                               "serviceRunning": service != nil,
+                               "serviceStatus": service?.status() ?? "nil",
+                               "cmdDiag": commandDiagnostic])
         case "status":
             return Data(ClashStatusJSON().utf8)
         case "stats":
@@ -283,7 +384,12 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
         case "logs":
             return Data(ClashRecentLogsJSON().utf8)
         case "appLogs":
-            return jsonObject(["ok": true, "logs": startupLogText()])
+            return jsonObject(["ok": true, "logs": startupLogText(),
+                               "pid": NSNumber(value: Self.processID),
+                               "boot": ISO8601DateFormatter().string(from: Self.processBoot),
+                               "serviceRunning": service != nil,
+                               "serviceStatus": service?.status() ?? "nil",
+                               "cmdDiag": commandDiagnostic])
         case "setMode":
             guard let mode = request["mode"] as? String else { return jsonError("missing mode") }
             do {
@@ -389,6 +495,10 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
             // 原始响应（只有数字键值，脱敏）+ 内核是否在跑，日志诊断段定位用
             "trafficRaw": String(trafficRaw.prefix(240)),
             "serviceRunning": service != nil,
+            "serviceStatus": service?.status() ?? "nil",
+            "pid": NSNumber(value: Self.processID),
+            "boot": ISO8601DateFormatter().string(from: Self.processBoot),
+            "cmdDiag": commandDiagnostic,
         ])
     }
 
@@ -721,10 +831,16 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
         if logLines.count > 1000 { logLines.removeFirst(logLines.count - 1000) }
         ensureLogFileHandleLocked()
         if let data = (entry + "\n").data(using: .utf8) {
+            // 不再每行 fsync：内核日志回调同步进这里，fsync 慢时会反压
+            // 内核 goroutine；关键节点（启动失败/停止）再 syncLog()
             try? logFileHandle?.write(contentsOf: data)
-            // 崩溃/被 jetsam 时也要保住最后一行
-            try? logFileHandle?.synchronize()
         }
+        logLock.unlock()
+    }
+
+    func syncLog() {
+        logLock.lock()
+        try? logFileHandle?.synchronize()
         logLock.unlock()
     }
 
@@ -884,5 +1000,19 @@ final class URLTestSweep: @unchecked Sendable {
             }
             lock.unlock()
         }
+    }
+}
+
+
+/// completionHandler 只回调一次的闸门（正常回复与看门狗竞速）
+final class ReplyGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var claimed = false
+    func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if claimed { return false }
+        claimed = true
+        return true
     }
 }

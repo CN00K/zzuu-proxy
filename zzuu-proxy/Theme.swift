@@ -128,11 +128,12 @@ struct PaperCapsuleButtonStyle: ButtonStyle {
 struct PaperCard<Content: View>: View {
     @Environment(\.colorScheme) private var scheme
     var radius: CGFloat = 20
+    var padding: CGFloat = 16
     @ViewBuilder var content: Content
 
     var body: some View {
         content
-            .padding(16)
+            .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Theme.card(scheme),
                         in: RoundedRectangle(cornerRadius: radius, style: .continuous))

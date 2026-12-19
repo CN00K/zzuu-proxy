@@ -15,7 +15,7 @@ struct HomeView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 13) {
+                VStack(spacing: 10) {
                     homeHeader
                     pastelPanel
                     rateCard
@@ -29,7 +29,7 @@ struct HomeView: View {
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 12)
-                .padding(.bottom, 112)
+                .padding(.bottom, 124)
                 .frame(maxWidth: 680)
                 .frame(maxWidth: .infinity)
             }
@@ -69,7 +69,7 @@ struct HomeView: View {
     }
 
     private var homeHeader: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 14) {
                 Text("ZZUU-PROXY  /  HOME")
                     .font(.caption.monospaced()).tracking(2)
@@ -85,7 +85,7 @@ struct HomeView: View {
             Rectangle().fill(Theme.foreground(scheme).opacity(0.85)).frame(height: 1)
             HStack(alignment: .bottom, spacing: 12) {
                 Text("首页")
-                    .font(.system(size: 40, weight: .bold))
+                    .font(.system(size: 37, weight: .bold))
                     .lineLimit(1).minimumScaleFactor(0.7)
                     .foregroundStyle(Theme.foreground(scheme))
                 VStack(alignment: .leading, spacing: 2) {
@@ -195,7 +195,7 @@ struct HomeView: View {
             DotMatrixGlobe(region: regionCoordinate)
                 .drawingGroup()
                 .allowsHitTesting(false)
-            VStack(alignment: .leading, spacing: 11) {
+            VStack(alignment: .leading, spacing: 9) {
                 HStack(spacing: 8) {
                     HStack(spacing: 6) {
                         Circle()
@@ -274,24 +274,20 @@ struct HomeView: View {
                 .disabled(busy || store.selected == nil)
             }
             .padding(.horizontal, 18)
-            .padding(.top, 40)
-            .padding(.bottom, 42)
+            .padding(.top, 36)
+            .padding(.bottom, 34)
             // 四角微字（装饰，地区动态）
             VStack {
                 HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(regionLabel)
-                        // 原在左下会被断开按钮压住，挪到左上第二行
-                        Text(regionShort)
-                    }
+                    // 顶部只留一行地区标签，与状态/协议胶囊行错开不重叠
+                    Text(regionLabel)
                     Spacer()
                     Text("+")
                 }
                 Spacer()
                 HStack(alignment: .bottom) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("+")
-                    }
+                    // 微标签放面板底部空白区（连接按钮下方），两态都不压
+                    Text(regionShort)
                     Spacer()
                     VStack(alignment: .trailing, spacing: 8) {
                         Text(coordinateLabel)
@@ -353,7 +349,7 @@ struct HomeView: View {
         Button {
             Task { await tunnel.refreshExitIP() }
         } label: {
-            PaperCard {
+            PaperCard(padding: 11) {
                 HStack(spacing: 8) {
                     Text("EXIT IP").font(.caption2.monospaced()).tracking(1)
                         .foregroundStyle(.secondary)
@@ -466,7 +462,7 @@ struct HomeView: View {
                         }
                     }
                     .font(.headline.weight(.medium))
-                    .frame(maxWidth: .infinity, minHeight: 50)
+                    .frame(maxWidth: .infinity, minHeight: 46)
                     .foregroundStyle(tunnel.mode == mode
                                      ? Theme.background(scheme)
                                      : Theme.foreground(scheme))

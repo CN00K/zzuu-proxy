@@ -47,6 +47,18 @@ final class TunnelManager: ObservableObject {
         UserDefaults.standard.string(forKey: "lastTestDiagnostic")
     /// 连接前选好的节点，隧道连上后下发内核
     private var pendingSelections: [String: String] = [:]
+    /// 最近命令结果分类（guard 失败/发送抛错/超时/回包字节/扩展 error 原文），
+    /// 杜绝所有失败都塌成「无响应」；stats 与其他命令分开记
+    @Published private(set) var lastStatsCommandOutcome: String? =
+        UserDefaults.standard.string(forKey: "lastStatsCommandOutcome")
+    @Published private(set) var lastCommandOutcome: String? =
+        UserDefaults.standard.string(forKey: "lastCommandOutcome")
+    /// controller REST 兜底最近结果/错误（端口、HTTP 状态或 URLError 码）
+    @Published private(set) var lastRestDiagnostic: String? =
+        UserDefaults.standard.string(forKey: "lastRestDiagnostic")
+    /// sweep 回退原因（串行单节点诊断不覆盖它）
+    private var sweepFallbackReason: String?
+    private var suppressTestDiagnostic = false
 
     /// 动态推导（主 App ID + ".tunnel"），兼容 ESign 重签改名；旧写死值仅作迁移查找
     private static var tunnelBundleID: String { TunnelIdentifiers.tunnelBundleID }
@@ -172,7 +184,7 @@ final class TunnelManager: ObservableObject {
         let config = ConfigOverride.apply(
             to: subscription.configYAML,
             options: .init(controllerPort: controllerPort, secret: controllerSecret, mode: mode, settings: settings))
-        guard let root = await commandJSON(["cmd": "reload", "configYAML": config]),
+        guard let root = await commandJSON(["cmd": "reload", "configYAML": config], timeout: 16),
               root["ok"] as? Bool == true else {
             return false
         }
@@ -278,11 +290,38 @@ final class TunnelManager: ObservableObject {
 
     /// 单条发送，4 秒超时：扩展不回也不能把轮询永久卡死（旧版无超时，
     /// 第一条 proxies 消息不回，速率轮询就永远不启动）
+    private func noteCommandOutcome(cmd: String, _ outcome: String) {
+        let text = "命令 \(cmd)：\(outcome)"
+        if cmd == "stats" {
+            guard lastStatsCommandOutcome != text else { return }
+            lastStatsCommandOutcome = text
+            UserDefaults.standard.set(text, forKey: "lastStatsCommandOutcome")
+        } else {
+            lastCommandOutcome = text
+            UserDefaults.standard.set(text, forKey: "lastCommandOutcome")
+        }
+    }
+
     private func sendCommandNow(_ command: [String: Any], timeout: TimeInterval = 4) async -> Data? {
-        guard let session = manager?.connection as? NETunnelProviderSession,
-              status == .connected || status == .reasserting,
-              let data = try? JSONSerialization.data(withJSONObject: command) else { return nil }
-        return await withCheckedContinuation { (continuation: CheckedContinuation<Data?, Never>) in
+        let cmd = command["cmd"] as? String ?? "?"
+        guard let manager else {
+            noteCommandOutcome(cmd: cmd, "未发送（manager 为空）status=\(status.rawValue)")
+            return nil
+        }
+        guard let session = manager.connection as? NETunnelProviderSession else {
+            noteCommandOutcome(cmd: cmd, "未发送（connection 非 NETunnelProviderSession）status=\(status.rawValue)")
+            return nil
+        }
+        guard status == .connected || status == .reasserting else {
+            noteCommandOutcome(cmd: cmd, "未发送（status=\(status.rawValue) 非已连接）")
+            return nil
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: command) else {
+            noteCommandOutcome(cmd: cmd, "未发送（请求 JSON 编码失败）")
+            return nil
+        }
+        let began = Date()
+        let result: Data? = await withCheckedContinuation { (continuation: CheckedContinuation<Data?, Never>) in
             let gate = ResumeGate()
             let timeoutWork = DispatchWorkItem {
                 if gate.claim() { continuation.resume(returning: nil) }
@@ -296,8 +335,26 @@ final class TunnelManager: ObservableObject {
             } catch {
                 timeoutWork.cancel()
                 if gate.claim() { continuation.resume(returning: nil) }
+                Task { @MainActor [weak self] in
+                    self?.noteCommandOutcome(cmd: cmd,
+                        "sendProviderMessage 抛错 \(Self.describe(error))")
+                }
             }
         }
+        let elapsedMs = Int(Date().timeIntervalSince(began) * 1000)
+        if let result {
+            var detail = "回包 \(result.count) 字节 耗时\(elapsedMs)ms"
+            if let root = try? JSONSerialization.jsonObject(with: result) as? [String: Any],
+               let error = root["error"] as? String {
+                detail += " error=\(error)"
+            }
+            noteCommandOutcome(cmd: cmd, detail)
+        } else if elapsedMs >= Int(timeout * 1000) - 50 {
+            noteCommandOutcome(cmd: cmd, "超时 \(Int(timeout))s 无回包（扩展未回调 completion）")
+        } else {
+            noteCommandOutcome(cmd: cmd, "回包为空 耗时\(elapsedMs)ms")
+        }
+        return result
     }
 
     private func commandJSON(_ command: [String: Any], timeout: TimeInterval = 4,
@@ -368,10 +425,21 @@ final class TunnelManager: ObservableObject {
                                       "url": settings.delayTestURL]
         let wait = TimeInterval(max(5, settings.delayTimeoutSeconds) + 3)
         let root = await commandJSON(command, timeout: wait)
-        let rawDelay = (root?["delay"] as? NSNumber)?.intValue
+        var rawDelay = (root?["delay"] as? NSNumber)?.intValue
         let elapsed = (root?["elapsedMs"] as? NSNumber)?.intValue ?? -1
-        noteTestDiagnostic("测速：单节点 \(node) delay=\(rawDelay.map(String.init) ?? "无响应") "
-            + "elapsedMs=\(elapsed) url=\(settings.delayTestURL) connected=\(isConnected)")
+        var via = "provider"
+        if rawDelay == nil || (root?["error"] as? String) != nil {
+            // provider 通道无响应/看门狗：走 controller REST delay 兜底
+            if let restDelay = await restDelay(node: node, settings: settings) {
+                rawDelay = restDelay
+                via = "REST兜底"
+            }
+        }
+        if !suppressTestDiagnostic {
+            noteTestDiagnostic("测速：单节点 \(node) delay=\(rawDelay.map(String.init) ?? "无响应") "
+                + "elapsedMs=\(elapsed) via=\(via) url=\(settings.delayTestURL) connected=\(isConnected)"
+                + (sweepFallbackReason.map { "；\($0)" } ?? ""))
+        }
         guard let delay = rawDelay, delay > 0,
               delay <= max(1, settings.delayTimeoutSeconds) * 1000 else {
             measuredDelays[node] = 0
@@ -444,10 +512,14 @@ final class TunnelManager: ObservableObject {
         let probes: [[String: Any]] = targets.map {
             ["name": $0, "url": settings.delayTestURL]
         }
-        guard let started = await commandJSON(
-                ["cmd": "urltestSweep", "probes": probes, "width": width]),
+        let started = await commandJSON(
+            ["cmd": "urltestSweep", "probes": probes, "width": width])
+        guard let started,
               let sweepID = (started["sweep"] as? NSNumber)?.uint64Value else {
-            noteTestDiagnostic("测速：sweep 启动无响应，回退串行单节点（共 \(targets.count) 个）")
+            let reason = started?["error"] as? String
+                ?? (started == nil ? "启动消息无回包（见命令诊断）" : "回包缺 sweep id")
+            sweepFallbackReason = "sweep 回退串行单节点：\(reason)"
+            suppressTestDiagnostic = true
             var done = 0
             for name in targets {
                 if Task.isCancelled { break }
@@ -455,8 +527,12 @@ final class TunnelManager: ObservableObject {
                 done += 1
                 testProgress = (done, targets.count)
             }
+            suppressTestDiagnostic = false
+            let okCount = targets.filter { (measuredDelays[$0] ?? 0) > 0 }.count
+            noteTestDiagnostic("测速：\(sweepFallbackReason ?? "") 共 \(targets.count) 个成功 \(okCount) 个")
             return
         }
+        sweepFallbackReason = nil
         let timeoutLimit = max(1, settings.delayTimeoutSeconds) * 1000
         // 总时限：批数 ×（内核 5 秒 + 余量），防轮询永久挂着
         let batches = (targets.count + width - 1) / width
@@ -606,10 +682,28 @@ final class TunnelManager: ObservableObject {
     func fetchLogs() async -> String {
         let providerID = (manager?.protocolConfiguration as? NETunnelProviderProtocol)?
             .providerBundleIdentifier ?? "（尚无 VPN 配置）"
+        var helloLine = "通道探活 hello：未连接未探"
+        if isConnected {
+            // hello 不碰内核：回=通道通（带扩展 pid/boot/service 真实状态），
+            // 不回=sendProviderMessage 通道/会话问题，与内核无关
+            if let hello = await commandJSON(["cmd": "hello"]) {
+                helloLine = "通道探活 hello：通 pid=\((hello["pid"] as? NSNumber)?.intValue ?? -1) "
+                    + "boot=\(hello["boot"] as? String ?? "?") "
+                    + "serviceRunning=\(hello["serviceRunning"] as? Bool ?? false) "
+                    + "serviceStatus=\(hello["serviceStatus"] as? String ?? "?") "
+                    + "\(hello["cmdDiag"] as? String ?? "")"
+            } else {
+                helloLine = "通道探活 hello：无回包（通道/会话层问题，非内核）"
+            }
+        }
         let diagnostics = "== 诊断 ==\n\(TunnelIdentifiers.diagnosticText)\n"
             + "当前 VPN 配置 providerBundleIdentifier：\(providerID)\n"
             + "隧道状态：\(status.rawValue)\n"
             + (UserDefaults.standard.string(forKey: "lastConfigDiagnostic") ?? "覆写层：尚无记录") + "\n"
+            + helloLine + "\n"
+            + (lastStatsCommandOutcome ?? "命令 stats：尚无记录") + "\n"
+            + (lastCommandOutcome ?? "命令（其他）：尚无记录") + "\n"
+            + (lastRestDiagnostic ?? "REST 兜底：尚无记录") + "\n"
             + (lastStatsDiagnostic ?? "统计：尚无采样（连接后每秒采样一次）") + "\n"
             + (lastTestDiagnostic ?? "测速：尚无记录")
         if !isConnected {
@@ -682,30 +776,63 @@ final class TunnelManager: ObservableObject {
     /// controller REST 兜底：stats 消息拿不到非零值时直连扩展的
     /// external-controller /connections（总量+连接列表），两条路互为备份。
     /// 端口/secret 优先内存值，App 重启后从 providerConfiguration 恢复。
-    private func restConnections() async
-        -> (upTotal: Int64, downTotal: Int64, connections: Int)? {
-        var port = controllerPort
-        var secret = controllerSecret
-        if port == 0,
-           let config = (manager?.protocolConfiguration as? NETunnelProviderProtocol)?
-               .providerConfiguration {
-            port = (config["controllerPort"] as? NSNumber)?.intValue ?? 0
-            secret = config["secret"] as? String ?? ""
+    private func noteRestDiagnostic(_ text: String) {
+        guard lastRestDiagnostic != text else { return }
+        lastRestDiagnostic = text
+        UserDefaults.standard.set(text, forKey: "lastRestDiagnostic")
+    }
+
+    /// controller 端口/secret：优先内存值，App 重启后从 providerConfiguration 恢复
+    private func controllerEndpoint() -> (port: Int, secret: String) {
+        if controllerPort > 0 { return (controllerPort, controllerSecret) }
+        if let config = (manager?.protocolConfiguration as? NETunnelProviderProtocol)?
+            .providerConfiguration {
+            let port = (config["controllerPort"] as? NSNumber)?.intValue ?? 0
+            let secret = config["secret"] as? String ?? ""
             if port > 0 { controllerPort = port; controllerSecret = secret }
+            return (port, secret)
         }
-        guard port > 0, let url = URL(string: "http://127.0.0.1:\(port)/connections")
-        else { return nil }
-        var request = URLRequest(url: url, timeoutInterval: 2)
+        return (0, "")
+    }
+
+    /// REST 请求统一入口：失败原因（URLError 码/HTTP 状态）写进诊断，
+    /// -1004=端口没人监听（controller 未起），超时=被路由截走
+    private func restJSON(path: String, timeout: TimeInterval = 2) async -> [String: Any]? {
+        let (port, secret) = controllerEndpoint()
+        guard port > 0 else {
+            noteRestDiagnostic("REST 兜底：无 controller 端口（providerConfiguration 无记录）")
+            return nil
+        }
+        guard let url = URL(string: "http://127.0.0.1:\(port)\(path)") else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: timeout)
         if !secret.isEmpty {
             request.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
         }
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 2
-        guard let (data, response) = try? await URLSession(configuration: config)
-                .data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200,
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else { return nil }
+        config.timeoutIntervalForRequest = timeout
+        do {
+            let (data, response) = try await URLSession(configuration: config)
+                .data(for: request)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+            guard code == 200,
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else {
+                noteRestDiagnostic("REST 兜底：127.0.0.1:\(port)\(path) HTTP \(code)")
+                return nil
+            }
+            noteRestDiagnostic("REST 兜底：127.0.0.1:\(port)\(path) HTTP 200")
+            return root
+        } catch {
+            let ns = error as NSError
+            noteRestDiagnostic("REST 兜底：127.0.0.1:\(port)\(path) 失败 "
+                + "[\(ns.domain) \(ns.code)] \(ns.localizedDescription)")
+            return nil
+        }
+    }
+
+    private func restConnections() async
+        -> (upTotal: Int64, downTotal: Int64, connections: Int)? {
+        guard let root = await restJSON(path: "/connections") else { return nil }
         func num(_ key: String) -> Int64 {
             if let n = root[key] as? NSNumber { return n.int64Value }
             if let s = root[key] as? String { return Int64(s) ?? 0 }
@@ -713,6 +840,21 @@ final class TunnelManager: ObservableObject {
         }
         return (num("uploadTotal"), num("downloadTotal"),
                 (root["connections"] as? [Any])?.count ?? 0)
+    }
+
+    /// REST 单节点延迟（provider 通道无响应时兜底）：/proxies/{name}/delay
+    private func restDelay(node: String, settings: AppSettings) async -> Int? {
+        let encoded = node.addingPercentEncoding(
+            withAllowedCharacters: .urlPathAllowed) ?? node
+        let urlEncoded = settings.delayTestURL.addingPercentEncoding(
+            withAllowedCharacters: .urlQueryAllowed) ?? settings.delayTestURL
+        let timeoutMs = max(5, settings.delayTimeoutSeconds) * 1000
+        guard let root = await restJSON(
+            path: "/proxies/\(encoded)/delay?url=\(urlEncoded)&timeout=\(timeoutMs)",
+            timeout: TimeInterval(timeoutMs) / 1000 + 2),
+              let delay = (root["delay"] as? NSNumber)?.intValue, delay > 0
+        else { return nil }
+        return delay
     }
 
     private func pollOnce() async {
@@ -730,17 +872,21 @@ final class TunnelManager: ObservableObject {
         var downTotal = value(["downTotal", "downloadTotal"])
         var connections = Int(value(["connections"]))
         let rateFresh = value(["rateFresh"])
-        var source = root == nil ? "stats无响应" : "stats"
+        var source = root == nil ? "stats无响应"
+            : ((root?["error"] as? String) != nil ? "stats扩展error" : "stats")
         // stats 全零/无响应时走 controller REST 兜底，取非零的一边
-        if upTotal == 0, downTotal == 0, connections == 0,
-           let rest = await restConnections() {
-            if rest.upTotal > 0 || rest.downTotal > 0 || rest.connections > 0 {
-                upTotal = rest.upTotal
-                downTotal = rest.downTotal
-                connections = rest.connections
-                source = "REST兜底"
+        if upTotal == 0, downTotal == 0, connections == 0 {
+            if let rest = await restConnections() {
+                if rest.upTotal > 0 || rest.downTotal > 0 || rest.connections > 0 {
+                    upTotal = rest.upTotal
+                    downTotal = rest.downTotal
+                    connections = rest.connections
+                    source = "REST兜底"
+                } else {
+                    source += "+REST亦零"
+                }
             } else {
-                source += "+REST亦零"
+                source += "+REST失败(见REST诊断)"
             }
         }
         // 内核瞬时速率可能为 0/不新鲜：用总量差分兜底
@@ -768,10 +914,13 @@ final class TunnelManager: ObservableObject {
            let parsed = ProxyMode(rawValue: modeRaw.lowercased()) {
             mode = parsed
         }
+        let serviceText = root.flatMap { $0["serviceRunning"] as? Bool }
+            .map { "\($0)" } ?? "未知(无回包)"
         noteStatsDiagnostic(
             "统计：来源=\(source) up=\(upRate) down=\(downRate) upTotal=\(upTotal) "
             + "downTotal=\(downTotal) connections=\(connections) rateFresh=\(rateFresh) "
-            + "serviceRunning=\(root?["serviceRunning"] as? Bool ?? false) "
+            + "serviceRunning=\(serviceText) "
+            + "extPid=\((root?["pid"] as? NSNumber)?.intValue ?? -1) "
             + "trafficRaw=\(root?["trafficRaw"] as? String ?? "无") "
             + "connectionsKeys=[\(root?["connectionsKeys"] as? String ?? "?")] "
             + "status=\(status.rawValue)")
