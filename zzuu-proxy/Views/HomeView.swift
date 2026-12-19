@@ -7,6 +7,7 @@ struct HomeView: View {
     @EnvironmentObject private var store: SubscriptionStore
     @EnvironmentObject private var tunnel: TunnelManager
     @EnvironmentObject private var settingsStore: SettingsStore
+    @EnvironmentObject private var updateChecker: UpdateChecker
     @Environment(\.colorScheme) private var scheme
     @State private var busy = false
     @State private var showQuickSwitch = false
@@ -19,6 +20,9 @@ struct HomeView: View {
             ScrollView {
                 VStack(spacing: 8) {
                     homeHeader
+                    if let update = updateChecker.available {
+                        updateBanner(update)
+                    }
                     pastelPanel
                     rateCard
                     exitIPRow
@@ -63,10 +67,45 @@ struct HomeView: View {
     }
 
 
+    /// 新版本横幅：点按跳 Release 页下载，右侧关闭后同一版本不再提示
+    private func updateBanner(_ update: UpdateChecker.ReleaseInfo) -> some View {
+        HStack(spacing: 10) {
+            Circle().fill(Theme.accentRed).frame(width: 7, height: 7)
+            Link(destination: update.url) {
+                HStack(spacing: 6) {
+                    Text(verbatim: "有新版本 \(update.display)，点此下载")
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                    Image(systemName: "arrow.up.right")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(Theme.accentRed)
+                }
+                .foregroundStyle(Theme.background(scheme))
+                .contentShape(Rectangle())
+            }
+            Spacer(minLength: 4)
+            Button {
+                updateChecker.dismissBanner()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(Theme.background(scheme).opacity(0.7))
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭更新提示")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .background(Theme.foreground(scheme),
+                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
     // MARK: - 页眉（对齐定版预览）
 
     private var appVersion: String {
-        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.0.0"
         return "V\(v)"
     }
 

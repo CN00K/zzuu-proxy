@@ -4,9 +4,12 @@ import UIKit
 struct SettingsView: View {
     @EnvironmentObject private var settingsStore: SettingsStore
     @EnvironmentObject private var store: SubscriptionStore
+    @EnvironmentObject private var updateChecker: UpdateChecker
     @Environment(\.colorScheme) private var scheme
     @AppStorage("appearance") private var appearance = "system"
     @State private var notifyMessage: String?
+    @State private var updateNote: String?
+    @State private var checkingUpdate = false
 
     var body: some View {
         NavigationStack {
@@ -243,7 +246,7 @@ struct SettingsView: View {
 
     private var appVersionText: String {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"]
-            as? String ?? "1.0.0"
+            as? String ?? "2.0.0"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
         return build.isEmpty ? version : "\(version) (\(build))"
     }
@@ -285,6 +288,40 @@ struct SettingsView: View {
                             Label("复制仓库地址", systemImage: "doc.on.doc")
                         }
                     }
+                }
+                HStack(spacing: 10) {
+                    Image(systemName: "arrow.down.circle")
+                        .foregroundStyle(Theme.foreground(scheme))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("检查更新")
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.foreground(scheme))
+                        Text(verbatim: updateNote ?? "查 GitHub 最新发布版")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                    Spacer()
+                    if let update = updateChecker.available {
+                        Link("去下载", destination: update.url)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.accentRed)
+                    }
+                    Button(checkingUpdate ? "检查中…" : "检查") {
+                        checkingUpdate = true
+                        Task {
+                            switch await updateChecker.check(manual: true) {
+                            case .upToDate:
+                                updateNote = "已是最新版本"
+                            case .update(let info):
+                                updateNote = "有新版本 \(info.display)"
+                            case .failed(let reason):
+                                updateNote = "检查失败：\(reason)"
+                            }
+                            checkingUpdate = false
+                        }
+                    }
+                    .buttonStyle(PaperCapsuleButtonStyle(primary: false, large: false))
+                    .disabled(checkingUpdate)
                 }
                 Text("本软件以 GPLv3 开源发布，全部功能免费；内核 Mihomo（Clash Meta）。源码与问题反馈见上方仓库。")
                     .font(.footnote).foregroundStyle(.secondary)

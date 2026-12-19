@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: build-${{ github.ref }}
@@ -163,6 +163,29 @@ jobs:
           name: zzuu-proxy-unsigned-ipa
           path: zzuu-proxy-unsigned.ipa
           if-no-files-found: error
+
+      # 构建成功自动发 Release（tag v<版本>-<build>），App 更新检查查这里；
+      # 发 Release 失败不拖垮构建，步骤结果在 Actions 页可见
+      - name: Publish GitHub Release
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          set -euo pipefail
+          version=$(grep -m1 'MARKETING_VERSION' project.yml | sed -E 's/.*"([^"]+)".*/\1/')
+          tag="v${version}-${{ github.run_number }}"
+          printf 'zzuu-proxy %s (%s) 未签名 IPA，ESign 签名后覆盖安装，数据保留。\n\n本次更新：\n%s\n' \
+            "$version" "${{ github.run_number }}" "$COMMIT_MSG" > release-notes.md
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" zzuu-proxy-unsigned.ipa --clobber
+          else
+            gh release create "$tag" zzuu-proxy-unsigned.ipa \
+              --title "zzuu-proxy ${version} (${{ github.run_number }})" \
+              --notes-file release-notes.md \
+              --target "$GITHUB_SHA"
+          fi
+          gh release view "$tag" --json tagName,url
 
       - name: Upload build logs
         if: always()
