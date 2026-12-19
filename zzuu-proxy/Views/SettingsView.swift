@@ -6,12 +6,16 @@ struct SettingsView: View {
     @EnvironmentObject private var store: SubscriptionStore
     @EnvironmentObject private var updateChecker: UpdateChecker
     @EnvironmentObject private var announcements: AnnouncementService
+    @EnvironmentObject private var tunnel: TunnelManager
     @Environment(\.colorScheme) private var scheme
     @AppStorage("appearance") private var appearance = "system"
     @State private var notifyMessage: String?
     @State private var updateNote: String?
     @State private var checkingUpdate = false
     @State private var showAnnouncement = false
+    @State private var hideVPNNote: String?
+    @State private var hideVPNBusy = false
+    @State private var hideVPNReverting = false
 
     var body: some View {
         NavigationStack {
@@ -119,17 +123,48 @@ struct SettingsView: View {
                 }
                 .padding(16)
                 RowDivider()
-                toggleRow(icon: "globe", title: "IPv6", isOn: $settingsStore.settings.ipv6)
+                toggleRow(icon: "globe", title: "IPv6", subtitle: "允许走 IPv6 地址，关了只用 IPv4", isOn: $settingsStore.settings.ipv6)
                 RowDivider()
-                toggleRow(icon: "eye", title: "域名嗅探", isOn: $settingsStore.settings.sniffer)
+                toggleRow(icon: "eye", title: "域名嗅探", subtitle: "认出流量真实域名，规则分流更准", isOn: $settingsStore.settings.sniffer)
                 RowDivider()
-                toggleRow(icon: "bolt", title: "TCP 并发", isOn: $settingsStore.settings.tcpConcurrent)
+                toggleRow(icon: "bolt", title: "TCP 并发", subtitle: "多路同时拨号，谁先通走谁", isOn: $settingsStore.settings.tcpConcurrent)
                 RowDivider()
-                toggleRow(icon: "timer", title: "统一延迟", isOn: $settingsStore.settings.unifiedDelay)
+                toggleRow(icon: "timer", title: "统一延迟", subtitle: "测速去掉握手差异，延迟更可比", isOn: $settingsStore.settings.unifiedDelay)
                 RowDivider()
                 toggleRow(icon: "eye.slash", title: "隐藏 VPN 图标",
-                          subtitle: "拆分默认路由实现，断开重连后生效",
+                          subtitle: hideVPNNote ?? "拆分默认路由实现，切换后自动重连生效",
                           isOn: $settingsStore.settings.hideVPNIcon)
+                    .disabled(hideVPNBusy)
+                    .onChange(of: settingsStore.settings.hideVPNIcon) { _, newValue in
+                        guard !hideVPNReverting else { return }
+                        applyHideVPNIcon(newValue)
+                    }
+            }
+        }
+    }
+
+    /// 隐藏 VPN 图标靠隧道路由形态实现，连接中切换必须重建隧道才生效；
+    /// 自动重连免得用户开了以为没用。重连失败回滚开关并说明。
+    private func applyHideVPNIcon(_ enabled: Bool) {
+        guard tunnel.isConnected, let profile = store.selected else {
+            hideVPNNote = enabled ? "已开启，下次连接生效" : "已关闭，下次连接生效"
+            return
+        }
+        hideVPNBusy = true
+        hideVPNNote = "正在重连使设置生效…"
+        Task {
+            let ok = await tunnel.restart(
+                subscription: profile, settings: settingsStore.settings,
+                selections: store.savedSelections(profileID: profile.id))
+            hideVPNBusy = false
+            if ok {
+                hideVPNNote = enabled ? "已开启，状态栏不再显示 VPN 标"
+                                      : "已关闭，状态栏恢复 VPN 标"
+            } else {
+                hideVPNReverting = true
+                settingsStore.settings.hideVPNIcon = !enabled
+                hideVPNReverting = false
+                hideVPNNote = "重连失败，已恢复原设置，请手动断开重连再试"
             }
         }
     }

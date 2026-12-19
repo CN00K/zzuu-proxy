@@ -96,6 +96,13 @@ final class TunnelManager: ObservableObject {
                 options: .init(controllerPort: port, secret: secret, mode: mode, settings: settings))
             let config = built.yaml
             UserDefaults.standard.set(built.diagnostic, forKey: "lastConfigDiagnostic")
+            // 记录本次启动实际下发的内核配置（诊断段核对开关是否真进内核，
+            // 不是读 UI 当前状态——连接后改开关未重连时两者会不一致）
+            let kernelLine = "内核配置（本次启动实际下发）：ipv6=\(settings.ipv6) "
+                + "sniffer=\(settings.sniffer) tcp-concurrent=\(settings.tcpConcurrent) "
+                + "unified-delay=\(settings.unifiedDelay) hideVPNIcon=\(settings.hideVPNIcon) "
+                + "log-level=\(settings.logLevel)"
+            UserDefaults.standard.set(kernelLine, forKey: "lastKernelConfig")
 
             let proto = NETunnelProviderProtocol()
             proto.providerBundleIdentifier = Self.tunnelBundleID
@@ -128,6 +135,30 @@ final class TunnelManager: ObservableObject {
 
     func stop() {
         manager?.connection.stopVPNTunnel()
+    }
+
+    /// 断开并按新设置重连（隐藏 VPN 图标等需重建隧道的开关用）。
+    /// 返回是否在超时内回到已连接；失败由调用方回滚开关并提示。
+    func restart(subscription: Subscription, settings: AppSettings,
+                 selections: [String: String] = [:]) async -> Bool {
+        stop()
+        // 等系统真正断开再起，避免 startVPNTunnel 被旧会话顶掉
+        for _ in 0..<50 {
+            if status == .disconnected || status == .invalid { break }
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
+        await start(subscription: subscription, settings: settings,
+                    selections: selections)
+        for _ in 0..<75 {
+            if status == .connected { return true }
+            if status == .disconnected || status == .invalid {
+                // start 内部失败会记 lastError；给状态回调一点时间再判
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                if status != .connecting && status != .reasserting { return false }
+            }
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
+        return status == .connected
     }
 
     /// 查询出口 IP：App 流量经隧道出去，境外查询端点多路兜底，
@@ -807,7 +838,8 @@ final class TunnelManager: ObservableObject {
         let diagnostics = "== 诊断 ==\n\(TunnelIdentifiers.diagnosticText)\n"
             + "VPN 配置数：\(allManagers.count) \(managersSummary)\n"
             + "当前 session 状态：\(sessionStatus)\n"
-            + "路由模式：\(UserDefaults.standard.bool(forKey: "hideVPNIcon") ? "拆分/1（隐藏 VPN 图标，重连生效）" : "默认路由")\n"
+            + "路由模式：\((manager?.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration?["hideVPNIcon"] as? Bool == true ? "拆分/1（隐藏 VPN 图标）" : "默认路由")\n"
+            + (UserDefaults.standard.string(forKey: "lastKernelConfig") ?? "内核配置：尚无启动记录") + "\n"
             + "当前 VPN 配置 providerBundleIdentifier：\(providerID)\n"
             + "隧道状态：\(status.rawValue)\n"
             + (UserDefaults.standard.string(forKey: "lastConfigDiagnostic") ?? "覆写层：尚无记录") + "\n"
