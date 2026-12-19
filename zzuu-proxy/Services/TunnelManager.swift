@@ -932,6 +932,80 @@ final class TunnelManager: ObservableObject {
                 (root["connections"] as? [Any])?.count ?? 0)
     }
 
+    /// 连接详情页数据：GET /connections 全量解析（复用 restJSON 主通道），
+    /// 按上下行总量降序，活跃的大流量连接排前面
+    func fetchConnectionsDetail() async
+        -> (totalUp: Int64, totalDown: Int64, items: [ConnectionInfo])? {
+        guard let root = await restJSON(path: "/connections") else { return nil }
+        func num(_ dict: [String: Any], _ key: String) -> Int64 {
+            if let n = dict[key] as? NSNumber { return n.int64Value }
+            if let s = dict[key] as? String { return Int64(s) ?? 0 }
+            return 0
+        }
+        func str(_ dict: [String: Any], _ key: String) -> String {
+            if let s = dict[key] as? String { return s }
+            if let n = dict[key] as? NSNumber { return n.stringValue }
+            return ""
+        }
+        let isoFractional = ISO8601DateFormatter()
+        isoFractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let isoPlain = ISO8601DateFormatter()
+        isoPlain.formatOptions = [.withInternetDateTime]
+        let raw = root["connections"] as? [[String: Any]] ?? []
+        let items = raw.map { entry -> ConnectionInfo in
+            let meta = entry["metadata"] as? [String: Any] ?? [:]
+            let startText = str(entry, "start")
+            return ConnectionInfo(
+                id: str(entry, "id"),
+                host: str(meta, "host"),
+                destinationIP: str(meta, "destinationIP"),
+                destinationPort: str(meta, "destinationPort"),
+                network: str(meta, "network"),
+                type: str(meta, "type"),
+                chains: entry["chains"] as? [String] ?? [],
+                rule: str(entry, "rule"),
+                rulePayload: str(entry, "rulePayload"),
+                upload: num(entry, "upload"),
+                download: num(entry, "download"),
+                start: isoFractional.date(from: startText)
+                    ?? isoPlain.date(from: startText))
+        }
+        .filter { !$0.id.isEmpty }
+        .sorted { $0.upload + $0.download > $1.upload + $1.download }
+        return (num(root, "uploadTotal"), num(root, "downloadTotal"), items)
+    }
+
+    /// 关闭单条连接：DELETE /connections/{id}
+    func closeConnection(id: String) async -> Bool {
+        let encoded = id.addingPercentEncoding(
+            withAllowedCharacters: .urlPathAllowed) ?? id
+        return await restDelete(path: "/connections/\(encoded)")
+    }
+
+    /// 关闭全部连接：DELETE /connections
+    func closeAllConnections() async -> Bool {
+        await restDelete(path: "/connections")
+    }
+
+    /// REST DELETE：与 restWrite 同一套 endpoint/secret，只差方法无 body
+    private func restDelete(path: String) async -> Bool {
+        let (port, secret) = controllerEndpoint()
+        guard port > 0, let url = URL(string: "http://127.0.0.1:\(port)\(path)")
+        else { return false }
+        var request = URLRequest(url: url, timeoutInterval: 4)
+        request.httpMethod = "DELETE"
+        if !secret.isEmpty {
+            request.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 4
+        guard let (_, response) = try? await URLSession(configuration: config)
+                .data(for: request),
+              let code = (response as? HTTPURLResponse)?.statusCode,
+              (200..<300).contains(code) else { return false }
+        return true
+    }
+
     /// REST 单节点延迟（provider 通道无响应时兜底）：/proxies/{name}/delay
     private func restDelay(node: String, settings: AppSettings) async -> Int? {
         let encoded = node.addingPercentEncoding(

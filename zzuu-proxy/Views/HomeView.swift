@@ -388,6 +388,10 @@ struct HomeView: View {
                            value: Format.rate(tunnel.traffic.downloadRate),
                            history: tunnel.downloadHistory)
                 dividerV
+                NavigationLink {
+                    ConnectionsView()
+                        .environmentObject(tunnel)
+                } label: {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("连接 CONNECTIONS")
                         .font(.system(size: 9).monospaced())
@@ -405,12 +409,15 @@ struct HomeView: View {
                     }
                     .foregroundStyle(Theme.foreground(scheme))
                     .lineLimit(1).minimumScaleFactor(0.7)
-                    Text("ACTIVE")
+                    Text("ACTIVE ›")
                         .font(.caption2.monospaced()).tracking(1)
                         .foregroundStyle(.secondary)
                         .frame(height: 22, alignment: .topLeading)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
         }
     }
