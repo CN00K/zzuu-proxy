@@ -162,7 +162,19 @@ enum Format {
         return String(format: v >= 100 ? "%.0f %@" : "%.2f %@", v, units[i])
     }
 
-    static func rate(_ value: Int64) -> String { bytes(value) + "/s" }
+    static func rate(_ value: Int64) -> String {
+        // 速率卡列宽有限：数字最多 4 字符（277 / 27.3 / 8.81），避免截断
+        let units = ["B", "KB", "MB", "GB", "TB"]
+        var v = Double(max(value, 0))
+        var i = 0
+        while v >= 1024, i < units.count - 1 {
+            v /= 1024
+            i += 1
+        }
+        if i == 0 { return "\(value) B/s" }
+        let format = v >= 100 ? "%.0f %@/s" : (v >= 10 ? "%.1f %@/s" : "%.2f %@/s")
+        return String(format: format, v, units[i])
+    }
 
     static func date(_ date: Date) -> String {
         let f = DateFormatter()

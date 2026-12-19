@@ -483,12 +483,17 @@ struct HomeView: View {
                     .foregroundStyle(Theme.accentRed)
                 Text(parts.first ?? value)
                     .font(.title2.weight(.bold).monospacedDigit())
+                    .lineLimit(1).minimumScaleFactor(0.55)
+                    .layoutPriority(1)
                 if parts.count > 1 {
-                    Text(parts[1]).font(.caption.monospaced())
+                    Text(parts[1])
+                        .font(.caption.monospaced())
+                        .lineLimit(1).minimumScaleFactor(0.7)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .foregroundStyle(Theme.foreground(scheme))
-            .lineLimit(1).minimumScaleFactor(0.7)
+            .lineLimit(1)
             Sparkline(values: history)
                 .frame(height: 22)
         }
