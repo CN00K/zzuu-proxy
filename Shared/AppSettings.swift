@@ -35,7 +35,6 @@ struct AppSettings: Codable, Equatable {
     var tcpConcurrent: Bool = true
     var unifiedDelay: Bool = true
     var processMatch: Bool = false      // find-process-mode: strict / off
-    var hideVPNIcon: Bool = false
     // DNS / 模板开关
     var dnsMode: String = "fake-ip"     // fake-ip / redir-host / off（不覆写订阅 dns）
     var fakeIPFilter: String = ""       // 每行一个域名
@@ -68,7 +67,6 @@ struct AppSettings: Codable, Equatable {
         if let level = UserDefaults.standard.string(forKey: "logLevel") {
             settings.logLevel = level
         }
-        settings.hideVPNIcon = UserDefaults.standard.bool(forKey: "hideVPNIcon")
         return settings
     }
 
@@ -78,6 +76,5 @@ struct AppSettings: Codable, Equatable {
         }
         // 旧键同步，兼容已装版本
         UserDefaults.standard.set(logLevel, forKey: "logLevel")
-        UserDefaults.standard.set(hideVPNIcon, forKey: "hideVPNIcon")
     }
 }

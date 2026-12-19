@@ -43,7 +43,6 @@ enum ProxyIntentRunner {
             "controllerPort": port,
             "secret": secret,
             "profileName": profile.name,
-            "hideVPNIcon": settings.hideVPNIcon,
             "allowLan": settings.lanEnabled,
         ]
         proto.excludeLocalNetworks = true

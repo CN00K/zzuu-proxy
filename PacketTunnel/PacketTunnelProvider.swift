@@ -35,7 +35,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
         core.controllerPort = (configuration?["controllerPort"] as? NSNumber)?.intValue ?? 0
         core.controllerSecret = configuration?["secret"] as? String ?? ""
-        core.hideVPNIcon = configuration?["hideVPNIcon"] as? Bool ?? false
         core.allowLan = configuration?["allowLan"] as? Bool ?? false
         core.fallbackYAML = configuration?["fallbackYAML"] as? String
         do {
@@ -118,7 +117,6 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
     weak var provider: PacketTunnelProvider?
     var controllerPort = 0
     var controllerSecret = ""
-    var hideVPNIcon = false
     /// 最近一次 openTun 实际写入系统的路由清单摘要（诊断核对用）
     private(set) var lastRouteSummary = "尚无 openTun 记录"
     var allowLan = false
@@ -157,7 +155,7 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
 
     func start(yaml: String) throws {
         rotateStartupLogIfNeeded()
-        appendLog("start begin yamlBytes=\(yaml.utf8.count) hideVPNIcon=\(hideVPNIcon) allowLan=\(allowLan)")
+        appendLog("start begin yamlBytes=\(yaml.utf8.count) allowLan=\(allowLan)")
 
         let home = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let working = home.appendingPathComponent("working", isDirectory: true)
@@ -598,25 +596,10 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
         if !v4Addresses.isEmpty {
             let ipv4 = NEIPv4Settings(addresses: v4Addresses, subnetMasks: v4Masks)
             let included = collectV4Routes(options.getInet4RouteAddress())
-            // 隐藏 VPN 图标（参照 Clash-Client 路由整形实证形态）：
-            // 两个 /1 正好全覆盖，系统仍判定全隧道、照样显示 VPN 标
-            // （2.1.0 (35) 真机实测）。有效形态是留 0.0.0.0/8 不覆盖：
-            // included 用 1/8、2/7、4/6、8/5、16/4、32/3、64/2、128/1
-            // 阶梯表（0.x 段无实际流量），excluded 再加 0.0.0.0/31 小洞，
-            // 系统判定非全隧道，状态栏不显示 VPN 标。
-            if hideVPNIcon {
-                ipv4.includedRoutes = Self.v4IconHiddenIncluded(included)
-            } else {
-                ipv4.includedRoutes = included.isEmpty
-                    ? [NEIPv4Route(destinationAddress: "0.0.0.0", subnetMask: "0.0.0.0")]
-                    : included
-            }
-            var excluded4 = collectV4Routes(options.getInet4RouteExcludeAddress())
-            if hideVPNIcon,
-               !excluded4.contains(where: { $0.destinationAddress == "0.0.0.0" && $0.destinationSubnetMask == "255.255.255.254" }) {
-                excluded4.append(NEIPv4Route(destinationAddress: "0.0.0.0", subnetMask: "255.255.255.254"))
-            }
-            ipv4.excludedRoutes = excluded4
+            ipv4.includedRoutes = included.isEmpty
+                ? [NEIPv4Route(destinationAddress: "0.0.0.0", subnetMask: "0.0.0.0")]
+                : included
+            ipv4.excludedRoutes = collectV4Routes(options.getInet4RouteExcludeAddress())
             settings.ipv4Settings = ipv4
         }
 
@@ -632,21 +615,10 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
         if !v6Addresses.isEmpty {
             let ipv6 = NEIPv6Settings(addresses: v6Addresses, networkPrefixLengths: v6Prefixes)
             let included = collectV6Routes(options.getInet6RouteAddress())
-            // IPv6 同理：留 ::/8 不覆盖的阶梯表 + excluded ::/127 小洞；
-            // 只拆 IPv4、IPv6 留 ::/0 同样会被判定全隧道。
-            if hideVPNIcon {
-                ipv6.includedRoutes = Self.v6IconHiddenIncluded(included)
-            } else {
-                ipv6.includedRoutes = included.isEmpty
-                    ? [NEIPv6Route(destinationAddress: "::", networkPrefixLength: 0)]
-                    : included
-            }
-            var excluded6 = collectV6Routes(options.getInet6RouteExcludeAddress())
-            if hideVPNIcon,
-               !excluded6.contains(where: { $0.destinationAddress == "::" && $0.destinationNetworkPrefixLength.intValue == 127 }) {
-                excluded6.append(NEIPv6Route(destinationAddress: "::", networkPrefixLength: 127))
-            }
-            ipv6.excludedRoutes = excluded6
+            ipv6.includedRoutes = included.isEmpty
+                ? [NEIPv6Route(destinationAddress: "::", networkPrefixLength: 0)]
+                : included
+            ipv6.excludedRoutes = collectV6Routes(options.getInet6RouteExcludeAddress())
             settings.ipv6Settings = ipv6
         }
         pathLock.lock()
@@ -660,7 +632,7 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
             .map { "\($0.destinationAddress)/\($0.destinationNetworkPrefixLength.intValue)" }
         let v6Exc = (settings.ipv6Settings?.excludedRoutes ?? [])
             .map { "\($0.destinationAddress)/\($0.destinationNetworkPrefixLength.intValue)" }
-        lastRouteSummary = "hideVPNIcon=\(hideVPNIcon) v4inc=[\(v4Inc.joined(separator: ","))] "
+        lastRouteSummary = "v4inc=[\(v4Inc.joined(separator: ","))] "
             + "v4exc=[\(v4Exc.joined(separator: ","))] v6inc=[\(v6Inc.joined(separator: ","))] "
             + "v6exc=[\(v6Exc.joined(separator: ","))]"
         appendLog("openTun settings built mtu=\(mtu) dns=\(dnsBox.value) v4=\(v4Addresses) v6=\(v6Addresses) routes=\(lastRouteSummary)")
@@ -832,53 +804,6 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
     }
 
     // MARK: 辅助
-
-    /// 隐藏图标阶梯表：覆盖除 0.0.0.0/8 外的全部 IPv4
-    private static let v4IconHiddenTable: [(String, String)] = [
-        ("1.0.0.0", "255.0.0.0"), ("2.0.0.0", "254.0.0.0"),
-        ("4.0.0.0", "252.0.0.0"), ("8.0.0.0", "248.0.0.0"),
-        ("16.0.0.0", "240.0.0.0"), ("32.0.0.0", "224.0.0.0"),
-        ("64.0.0.0", "192.0.0.0"), ("128.0.0.0", "128.0.0.0"),
-    ]
-    /// 隐藏图标阶梯表：覆盖除 ::/8 外的全部 IPv6
-    private static let v6IconHiddenTable: [(String, Int)] = [
-        ("100::", 8), ("200::", 7), ("400::", 6), ("800::", 5),
-        ("1000::", 4), ("2000::", 3), ("4000::", 2), ("8000::", 1),
-    ]
-
-    /// 内核给的 included 若覆盖 0 段（默认路由或 0 开头大段），
-    /// 换成阶梯表；其余具体路由保留并去重。
-    private static func v4IconHiddenIncluded(_ included: [NEIPv4Route]) -> [NEIPv4Route] {
-        var routes = v4IconHiddenTable.map { NEIPv4Route(destinationAddress: $0.0, subnetMask: $0.1) }
-        for route in included {
-            let first = route.destinationAddress.split(separator: ".").first.flatMap { Int($0) } ?? -1
-            let prefix = maskPrefixLength(route.destinationSubnetMask)
-            // 覆盖 0.0.0.0/8 的路由（0 开头且前缀 ≤8）已被阶梯表替代
-            if first == 0 && prefix <= 8 { continue }
-            if !routes.contains(where: {
-                $0.destinationAddress == route.destinationAddress
-                    && $0.destinationSubnetMask == route.destinationSubnetMask
-            }) { routes.append(route) }
-        }
-        return routes
-    }
-
-    private static func v6IconHiddenIncluded(_ included: [NEIPv6Route]) -> [NEIPv6Route] {
-        var routes = v6IconHiddenTable.map {
-            NEIPv6Route(destinationAddress: $0.0, networkPrefixLength: NSNumber(value: $0.1))
-        }
-        for route in included {
-            let addr = route.destinationAddress.lowercased()
-            let prefix = route.destinationNetworkPrefixLength.intValue
-            // 覆盖 ::/8 的路由（:: 开头且前缀 ≤8，含 ::/0）已被阶梯表替代
-            if (addr == "::" || addr.hasPrefix("::")) && prefix <= 8 { continue }
-            if !routes.contains(where: {
-                $0.destinationAddress == route.destinationAddress
-                    && $0.destinationNetworkPrefixLength == route.destinationNetworkPrefixLength
-            }) { routes.append(route) }
-        }
-        return routes
-    }
 
     private static func maskPrefixLength(_ mask: String) -> Int {
         mask.split(separator: ".").compactMap { UInt8($0) }
