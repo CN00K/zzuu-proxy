@@ -59,21 +59,36 @@ struct ProxyProvider: TimelineProvider {
 struct ProxyWidgetView: View {
     var entry: ProxyEntry
     @Environment(\.widgetFamily) private var family
+    @Environment(\.colorScheme) private var scheme
 
-    private let ink = Color(red: 0x1B / 255, green: 0x1B / 255, blue: 0x1B / 255)
-    private let paper = Color(red: 0xF8 / 255, green: 0xF7 / 255, blue: 0xF3 / 255)
-    private let accent = Color(red: 0xFF / 255, green: 0x5A / 255, blue: 0x1F / 255)
+    // 与主 App 同一套纸感墨色：浅色纸白/墨/红橙，深色墨绿黑/纸白/浅鼠尾草
+    private var ink: Color {
+        scheme == .dark
+            ? Color(red: 0.949, green: 0.941, blue: 0.914)
+            : Color(red: 0x1B / 255, green: 0x1B / 255, blue: 0x1B / 255)
+    }
+    private var paper: Color {
+        scheme == .dark
+            ? Color(red: 0.063, green: 0.086, blue: 0.075)
+            : Color(red: 0xF8 / 255, green: 0xF7 / 255, blue: 0xF3 / 255)
+    }
+    private var accent: Color {
+        scheme == .dark
+            ? Color(red: 0.663, green: 0.776, blue: 0.643)
+            : Color(red: 0xFF / 255, green: 0x5A / 255, blue: 0x1F / 255)
+    }
+    private var secondary: Color { ink.opacity(0.62) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Circle()
-                    .fill(entry.connected ? accent : Color.secondary.opacity(0.5))
+                    .fill(entry.connected ? accent : secondary.opacity(0.7))
                     .frame(width: 8, height: 8)
                 Text("ZZUU-PROXY")
                     .font(.caption2.monospaced().weight(.semibold))
                     .tracking(1.5)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondary)
                 Spacer()
             }
             Text(statusText)
@@ -82,13 +97,13 @@ struct ProxyWidgetView: View {
             if let name = entry.profileName, !name.isEmpty {
                 Text(name)
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondary)
                     .lineLimit(1)
             }
             Spacer(minLength: 0)
             Text(entry.connected ? "点按打开 App" : "点按打开 App 连接")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(secondary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .containerBackground(paper, for: .widget)

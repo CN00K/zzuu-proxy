@@ -43,6 +43,7 @@ struct SettingsView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .pageBackground()
                     .presentationDetents([.medium, .large])
+                    .presentationBackground(Theme.background(scheme))
                 }
             }
         }
@@ -115,7 +116,7 @@ struct SettingsView: View {
                         }
                     }
                     .pickerStyle(.menu)
-                    .tint(Theme.foreground(scheme))
+                    .tint(Theme.controlTint(scheme))
                 }
                 .padding(16)
                 RowDivider()
@@ -137,7 +138,7 @@ struct SettingsView: View {
             Spacer()
             Toggle("", isOn: isOn)
                 .labelsHidden()
-                .tint(Theme.foreground(scheme))
+                .tint(Theme.controlTint(scheme))
         }
         .padding(16)
     }
@@ -202,7 +203,7 @@ struct SettingsView: View {
                         Text("每 3 天").tag(72)
                     }
                     .pickerStyle(.menu)
-                    .tint(Theme.foreground(scheme))
+                    .tint(Theme.controlTint(scheme))
                 }
                 .padding(16)
                 RowDivider()
@@ -228,7 +229,7 @@ struct SettingsView: View {
                             }
                         }))
                         .labelsHidden()
-                        .tint(Theme.foreground(scheme))
+                        .tint(Theme.controlTint(scheme))
                 }
                 .padding(16)
             }
@@ -270,14 +271,14 @@ struct SettingsView: View {
                     Spacer()
                     Text(verbatim: appVersionText)
                         .font(.subheadline.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.secondaryText(scheme))
                 }
                 HStack {
                     Text("作者").font(.subheadline)
                         .foregroundStyle(Theme.foreground(scheme))
                     Spacer()
                     Text("ZZUU").font(.subheadline.monospaced())
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.secondaryText(scheme))
                 }
                 // 仓库地址：点按跳转，长按复制（textSelection）
                 if let repoURL = URL(string: "https://github.com/CN00K/zzuu-proxy") {
@@ -288,7 +289,7 @@ struct SettingsView: View {
                                 .font(.subheadline.monospaced())
                                 .lineLimit(1).minimumScaleFactor(0.8)
                         }
-                        .foregroundStyle(Theme.accentRed)
+                        .foregroundStyle(Theme.brandAccent(scheme))
                     }
                     .contextMenu {
                         Button {
@@ -310,14 +311,14 @@ struct SettingsView: View {
                                 .font(.subheadline)
                                 .foregroundStyle(Theme.foreground(scheme))
                             Text(verbatim: announcements.current?.title ?? "暂无公告")
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(.caption).foregroundStyle(Theme.secondaryText(scheme))
                                 .lineLimit(1)
                         }
                         Spacer()
                         if announcements.current != nil {
                             Image(systemName: "chevron.right")
                                 .font(.caption.weight(.bold))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Theme.secondaryText(scheme))
                         }
                     }
                     .contentShape(Rectangle())
@@ -331,14 +332,14 @@ struct SettingsView: View {
                             .font(.subheadline)
                             .foregroundStyle(Theme.foreground(scheme))
                         Text(verbatim: updateNote ?? "查 GitHub 最新发布版")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.caption).foregroundStyle(Theme.secondaryText(scheme))
                             .lineLimit(2)
                     }
                     Spacer()
                     if let update = updateChecker.available {
                         Link("去下载", destination: update.url)
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Theme.accentRed)
+                            .foregroundStyle(Theme.brandAccent(scheme))
                     }
                     Button(checkingUpdate ? "检查中…" : "检查") {
                         checkingUpdate = true
@@ -358,7 +359,7 @@ struct SettingsView: View {
                     .disabled(checkingUpdate)
                 }
                 Text("本软件以 GPLv3 开源发布，全部功能免费；内核 Mihomo（Clash Meta）。源码与问题反馈见上方仓库。")
-                    .font(.footnote).foregroundStyle(.secondary)
+                    .font(.footnote).foregroundStyle(Theme.secondaryText(scheme))
                 if let issuesURL = URL(
                     string: "https://github.com/CN00K/zzuu-proxy/issues/new") {
                     Link(destination: issuesURL) {
@@ -370,20 +371,20 @@ struct SettingsView: View {
                                     .font(.subheadline)
                                     .foregroundStyle(Theme.foreground(scheme))
                                 Text("在 GitHub 提交问题 / 建议")
-                                    .font(.caption).foregroundStyle(.secondary)
+                                    .font(.caption).foregroundStyle(Theme.secondaryText(scheme))
                             }
                             Spacer()
                             Image(systemName: "arrow.up.right")
                                 .font(.caption.weight(.bold))
-                                .foregroundStyle(Theme.accentRed)
+                                .foregroundStyle(Theme.brandAccent(scheme))
                         }
                         .contentShape(Rectangle())
                     }
                 }
                 Text("快捷指令：开启代理 / 关闭代理 / 切换代理")
-                    .font(.footnote).foregroundStyle(.secondary)
+                    .font(.footnote).foregroundStyle(Theme.secondaryText(scheme))
                 Text(TunnelIdentifiers.diagnosticText)
-                    .font(.caption.monospaced()).foregroundStyle(.secondary)
+                    .font(.caption.monospaced()).foregroundStyle(Theme.secondaryText(scheme))
                     .textSelection(.enabled)
             }
             .padding(16)

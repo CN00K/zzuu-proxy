@@ -19,7 +19,7 @@ struct SettingRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).foregroundStyle(Theme.foreground(scheme))
                 if let subtitle {
-                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                    Text(subtitle).font(.caption).foregroundStyle(Theme.secondaryText(scheme))
                 }
             }
         }
@@ -71,7 +71,7 @@ struct CustomRulesView: View {
                                 subtitle: "注入配置 rules 最前面，优先于订阅规则")
                 if settingsStore.settings.customRules.isEmpty {
                     PaperCard {
-                        Text("还没有自定义规则").foregroundStyle(.secondary)
+                        Text("还没有自定义规则").foregroundStyle(Theme.secondaryText(scheme))
                     }
                 } else {
                     VStack(spacing: 0) {
@@ -94,7 +94,7 @@ struct CustomRulesView: View {
                 }
                 .buttonStyle(PaperCapsuleButtonStyle(primary: true, large: true))
                 Text("改完在下次连接生效；连接中保存会自动热重载")
-                    .font(.footnote).foregroundStyle(.secondary)
+                    .font(.footnote).foregroundStyle(Theme.secondaryText(scheme))
             }
             .padding(.horizontal, 20)
             .padding(.top, 12)
@@ -114,6 +114,7 @@ struct CustomRulesView: View {
                 Task { await reloadIfConnected() }
             }
             .presentationDetents([.medium, .large])
+            .presentationBackground(Theme.background(scheme))
         }
     }
 
@@ -128,10 +129,10 @@ struct CustomRulesView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(rule.ruleLine)
                     .font(.subheadline.monospaced())
-                    .foregroundStyle(rule.enabled ? Theme.foreground(scheme) : Color.secondary)
+                    .foregroundStyle(rule.enabled ? Theme.foreground(scheme) : Theme.secondaryText(scheme))
                     .lineLimit(2)
                 Text(rule.enabled ? "已启用" : "已停用")
-                    .font(.caption2).foregroundStyle(.secondary)
+                    .font(.caption2).foregroundStyle(Theme.secondaryText(scheme))
             }
             Spacer()
             Toggle("", isOn: Binding(
@@ -144,7 +145,7 @@ struct CustomRulesView: View {
                     Task { await reloadIfConnected() }
                 }))
                 .labelsHidden()
-                .tint(Theme.foreground(scheme))
+                .tint(Theme.controlTint(scheme))
             Menu {
                 Button { editing = rule; isNew = false } label: {
                     Label("编辑", systemImage: "pencil")
@@ -161,7 +162,7 @@ struct CustomRulesView: View {
                 } label: { Label("删除", systemImage: "trash") }
             } label: {
                 Image(systemName: "ellipsis.circle")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.secondaryText(scheme))
             }
         }
         .padding(.horizontal, 16)
@@ -320,7 +321,7 @@ struct TemplateView: View {
                         Text("不覆写").tag("off")
                     }
                     .pickerStyle(.menu)
-                    .tint(Theme.foreground(scheme))
+                    .tint(Theme.controlTint(scheme))
                 }
                 .padding(16)
                 RowDivider()
@@ -355,7 +356,7 @@ struct TemplateView: View {
             Spacer()
             Toggle("", isOn: isOn)
                 .labelsHidden()
-                .tint(Theme.foreground(scheme))
+                .tint(Theme.controlTint(scheme))
         }
         .padding(16)
     }
@@ -410,7 +411,7 @@ struct LanShareView: View {
                             Spacer()
                             Toggle("", isOn: $settingsStore.settings.lanEnabled)
                                 .labelsHidden()
-                                .tint(Theme.foreground(scheme))
+                                .tint(Theme.controlTint(scheme))
                         }
                         .padding(16)
                         RowDivider()
@@ -436,14 +437,14 @@ struct LanShareView: View {
                                 .textSelection(.enabled)
                         } else {
                             Text("没拿到局域网 IP，确认已连 Wi-Fi")
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Theme.secondaryText(scheme))
                         }
                         Text("HTTP 代理与 SOCKS5 同一个混合端口。其他设备 Wi-Fi 设置里把代理服务器填上面地址、端口填 \(String(settingsStore.settings.lanPort))，无需账号密码。")
-                            .font(.footnote).foregroundStyle(.secondary)
+                            .font(.footnote).foregroundStyle(Theme.secondaryText(scheme))
                         Text(tunnel.isConnected
                              ? "隧道运行中，共享已随连接生效（改开关/端口后重连生效）"
                              : "先连接隧道，共享才会开始监听")
-                            .font(.footnote).foregroundStyle(.secondary)
+                            .font(.footnote).foregroundStyle(Theme.secondaryText(scheme))
                     }
                 }
             }
@@ -512,7 +513,7 @@ struct UnlockCheckView: View {
                 .buttonStyle(PaperCapsuleButtonStyle(primary: true, large: true))
                 .disabled(checking || !tunnel.isConnected)
                 Text("经当前隧道出口探测；拿不准的显示未知，不编造结果")
-                    .font(.footnote).foregroundStyle(.secondary)
+                    .font(.footnote).foregroundStyle(Theme.secondaryText(scheme))
             }
             .padding(.horizontal, 20)
             .padding(.top, 12)
@@ -526,7 +527,7 @@ struct UnlockCheckView: View {
         switch state {
         case .unlocked: return .green
         case .blocked: return .red
-        default: return .secondary
+        default: return Theme.secondaryText(scheme)
         }
     }
 

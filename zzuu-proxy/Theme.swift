@@ -1,42 +1,93 @@
 import SwiftUI
 
 /// 纸感编辑风（2026-12-19 老大定，风格参照 challmy/Sharkode，只学规范不拷代码素材）：
-/// 纸白 #F8F7F3 底、墨 #1B1B1B 字、红橙小面积点缀；深色模式纸墨互换。
+/// 浅色纸白 #F8F7F3 底、墨 #1B1B1B 字、红橙 #FF5229 小面积点缀；
+/// 深色走纸感墨色：深墨绿黑底、纸白字、卡片深一号、墨绿强调转浅鼠尾草，
+/// 与浅色同一套语言，不是纯黑蓝。
 enum Theme {
     static let paper = Color(red: 0.973, green: 0.969, blue: 0.953)
     static let ink = Color(white: 0.105)
     /// 红橙点缀：编号、圆点、箭头，只小面积用。
     static let accentRed = Color(red: 1.0, green: 0.32, blue: 0.16)
 
+    // 深色色板（纸感墨色）
+    /// 深墨绿黑底 #101613
+    static let darkBackground = Color(red: 0.063, green: 0.086, blue: 0.075)
+    /// 卡片深一号 #0C100E，靠发丝边框与底分开
+    static let darkCard = Color(red: 0.047, green: 0.063, blue: 0.055)
+    /// 分组/次级面 #1A211C
+    static let darkGrouped = Color(red: 0.102, green: 0.129, blue: 0.110)
+    /// 纸白字 #F2F0E9
+    static let darkForeground = Color(red: 0.949, green: 0.941, blue: 0.914)
+    /// 浅鼠尾草强调 #A9C6A4
+    static let sage = Color(red: 0.663, green: 0.776, blue: 0.643)
+
     static func background(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? ink : paper
+        scheme == .dark ? darkBackground : paper
     }
 
-    /// 主前景：浅色为墨，深色为纸。
+    /// 主前景：浅色为墨，深色为纸白。
     static func foreground(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? paper : ink
+        scheme == .dark ? darkForeground : ink
     }
 
-    /// 白卡：浅色纯白，深色纸色 7% 浮起。
+    /// 次级字：纸白/墨降透。
+    static func secondaryText(_ scheme: ColorScheme) -> Color {
+        foreground(scheme).opacity(scheme == .dark ? 0.62 : 0.55)
+    }
+
+    /// 品牌强调：浅色红橙，深色浅鼠尾草（图表同色系）。
+    static func brandAccent(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? sage : accentRed
+    }
+
+    /// 选中/主按钮填充：浅色墨底，深色鼠尾草底。
+    static func activeFill(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? sage : ink
+    }
+
+    /// activeFill 上的字：浅色纸白，深色墨绿黑。
+    static func onActive(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? darkBackground : paper
+    }
+
+    /// 开关等控件 tint：浅色墨，深色鼠尾草。
+    static func controlTint(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? sage : ink
+    }
+
+    /// 白卡：浅色纯白，深色深一号墨绿黑。
     static func card(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color.white.opacity(0.07) : .white
+        scheme == .dark ? darkCard : .white
     }
 
-    /// 浅灰分组底。
+    /// 分组底：浅色浅灰，深色墨绿灰。
     static func grouped(_ scheme: ColorScheme) -> Color {
         scheme == .dark
-            ? Color.white.opacity(0.05)
+            ? darkGrouped
             : Color(red: 0.937, green: 0.929, blue: 0.910)
     }
 
-    /// 发丝描边：主色 7%–12%。
+    /// 发丝描边：主色 7%–14%。
     static func hairline(_ scheme: ColorScheme) -> Color {
         foreground(scheme).opacity(scheme == .dark ? 0.14 : 0.09)
     }
 
-    /// 次级按钮底：黑 5.5%（深色反转为纸 10%）。
+    /// 次级按钮底：黑 5.5%（深色纸白 10%）。
     static func secondaryFill(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? paper.opacity(0.10) : ink.opacity(0.055)
+        scheme == .dark ? darkForeground.opacity(0.10) : ink.opacity(0.055)
+    }
+
+    /// 首页面板文字：浅色墨，深色纸白。
+    static func panelForeground(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? darkForeground : ink
+    }
+
+    /// 首页面板胶囊气泡底：浅色白，深色墨绿黑半透。
+    static func panelBubble(_ scheme: ColorScheme, strong: Bool = false) -> Color {
+        scheme == .dark
+            ? darkBackground.opacity(strong ? 0.55 : 0.38)
+            : Color.white.opacity(strong ? 0.85 : 0.45)
     }
 
     // 兼容旧调用名
@@ -61,15 +112,15 @@ struct EditorialHeader: View {
                 Text("ZZUU-PROXY / \(section)")
                     .font(.caption.monospaced())
                     .tracking(2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.secondaryText(scheme))
                 Spacer()
                 if let number {
                     Text(number)
                         .font(.caption.monospaced().weight(.semibold))
                         .tracking(2)
-                        .foregroundStyle(Theme.accentRed)
+                        .foregroundStyle(Theme.brandAccent(scheme))
                 } else {
-                    Circle().fill(Theme.accentRed).frame(width: 6, height: 6)
+                    Circle().fill(Theme.brandAccent(scheme)).frame(width: 6, height: 6)
                 }
             }
             Rectangle()
@@ -81,7 +132,7 @@ struct EditorialHeader: View {
             if let subtitle {
                 Text(subtitle)
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.secondaryText(scheme))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -90,12 +141,13 @@ struct EditorialHeader: View {
 
 /// 等宽大写小标签（分组头等）。
 struct MonoLabel: View {
+    @Environment(\.colorScheme) private var scheme
     let text: String
     var body: some View {
         Text(text.uppercased())
             .font(.caption.monospaced())
             .tracking(2)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Theme.secondaryText(scheme))
     }
 }
 
@@ -115,8 +167,8 @@ struct PaperCapsuleButtonStyle: ButtonStyle {
             .font(large ? .headline.weight(.medium) : .subheadline.weight(.medium))
             .padding(.horizontal, primary ? 21 : 12)
             .frame(minHeight: large ? 50 : 40)
-            .foregroundStyle(primary ? Theme.background(scheme) : Theme.foreground(scheme))
-            .background(primary ? Theme.foreground(scheme) : Theme.secondaryFill(scheme),
+            .foregroundStyle(primary ? Theme.onActive(scheme) : Theme.foreground(scheme))
+            .background(primary ? Theme.activeFill(scheme) : Theme.secondaryFill(scheme),
                         in: Capsule())
             .opacity(configuration.isPressed ? 0.74 : (isEnabled ? 1 : 0.4))
     }
@@ -156,6 +208,7 @@ struct GlassCard<Content: View>: View {
 /// 网格采样点预计算一次；球体靠面板右侧并裁到右边缘，左侧点淡出不压文字，
 /// 红橙定位点按地区代表坐标投影落在地图上。
 struct DotMatrixGlobe: View {
+    @Environment(\.colorScheme) private var scheme
     /// 地区代表坐标（经度, 纬度）；nil 时以亚洲为中心且不画定位点
     var region: (lon: Double, lat: Double)? = nil
 
@@ -274,7 +327,9 @@ struct DotMatrixGlobe: View {
             let cy = size.height * 0.46
             let radius = size.height * 0.60
             let dotR = min(max(radius / 95, 1.0), 1.7)
-            let dotColor = Color(red: 0.16, green: 0.18, blue: 0.55)
+            let dotColor = scheme == .dark
+                ? Color(red: 0.66, green: 0.78, blue: 0.64)
+                : Color(red: 0.16, green: 0.18, blue: 0.55)
             func project(lon: Double, lat: Double) -> (CGPoint, Double) {
                 let lo = lon * .pi / 180
                 let la = lat * .pi / 180
@@ -305,10 +360,10 @@ struct DotMatrixGlobe: View {
                 if cosc > 0.05 {
                     let halo = CGRect(x: point.x - 6, y: point.y - 6, width: 12, height: 12)
                     context.fill(Path(ellipseIn: halo),
-                                 with: .color(.white.opacity(0.85)))
+                                 with: .color((scheme == .dark ? Theme.darkBackground : Color.white).opacity(0.85)))
                     let core = CGRect(x: point.x - 4, y: point.y - 4, width: 8, height: 8)
                     context.fill(Path(ellipseIn: core),
-                                 with: .color(Theme.accentRed))
+                                 with: .color(Theme.brandAccent(scheme)))
                 }
             }
         }
@@ -339,16 +394,25 @@ struct GridPaper: View {
     }
 }
 
-/// 粉彩渐变（蓝→粉→紫），首页面板用。
+/// 粉彩渐变（蓝→粉→紫），首页面板用；深色压暗同色系（降饱和变深，不刺眼）。
 enum Pastel {
-    static let gradient = LinearGradient(
-        colors: [
-            Color(red: 0.62, green: 0.76, blue: 0.95),
-            Color(red: 0.72, green: 0.72, blue: 0.96),
-            Color(red: 0.94, green: 0.76, blue: 0.86),
-            Color(red: 0.96, green: 0.82, blue: 0.82),
-        ],
-        startPoint: .topLeading, endPoint: .bottomTrailing)
+    static func gradient(_ scheme: ColorScheme) -> LinearGradient {
+        LinearGradient(
+            colors: scheme == .dark
+                ? [
+                    Color(red: 0.16, green: 0.22, blue: 0.30),
+                    Color(red: 0.23, green: 0.20, blue: 0.32),
+                    Color(red: 0.32, green: 0.20, blue: 0.26),
+                    Color(red: 0.30, green: 0.23, blue: 0.20),
+                ]
+                : [
+                    Color(red: 0.62, green: 0.76, blue: 0.95),
+                    Color(red: 0.72, green: 0.72, blue: 0.96),
+                    Color(red: 0.94, green: 0.76, blue: 0.86),
+                    Color(red: 0.96, green: 0.82, blue: 0.82),
+                ],
+            startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
 }
 
 // MARK: - 页面底

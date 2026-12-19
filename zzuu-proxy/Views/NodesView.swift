@@ -115,6 +115,7 @@ struct NodesView: View {
             .sheet(item: $detailTarget) { profile in
                 ProfileDetailSheet(profile: profile)
                     .presentationDetents([.medium])
+                    .presentationBackground(Theme.background(scheme))
             }
         }
     }
@@ -139,22 +140,22 @@ struct NodesView: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 5) {
                 if active {
-                    Circle().fill(Theme.accentRed).frame(width: 6, height: 6)
+                    Circle().fill(Theme.brandAccent(scheme)).frame(width: 6, height: 6)
                 }
                 Text(typeText)
                     .font(.caption2.monospaced())
                     .tracking(1)
-                    .foregroundStyle(active ? Theme.paper.opacity(0.65) : Color.secondary)
+                    .foregroundStyle(active ? Theme.onActive(scheme).opacity(0.65) : Theme.secondaryText(scheme))
             }
             Text(name)
                 .font(.headline)
                 .lineLimit(1)
-                .foregroundStyle(active ? Theme.paper : Theme.foreground(scheme))
+                .foregroundStyle(active ? Theme.onActive(scheme) : Theme.foreground(scheme))
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .frame(minWidth: 104, alignment: .leading)
-        .background(active ? Theme.ink : Theme.card(scheme),
+        .background(active ? Theme.activeFill(scheme) : Theme.card(scheme),
                     in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
             .stroke(Theme.hairline(scheme), lineWidth: 0.8))
@@ -233,7 +234,7 @@ struct NodesView: View {
             .frame(minHeight: 58)
             .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
-                .foregroundStyle(Color.secondary.opacity(0.6)))
+                .foregroundStyle(Theme.secondaryText(scheme).opacity(0.8)))
         }
         .buttonStyle(.plain)
     }
@@ -304,7 +305,7 @@ struct NodesView: View {
                 HStack(spacing: 8) {
                     if effective.snapshot.groups.isEmpty {
                         Text(store.selected == nil ? "先添加订阅" : "这个配置里没有节点")
-                            .font(.subheadline).foregroundStyle(.secondary)
+                            .font(.subheadline).foregroundStyle(Theme.secondaryText(scheme))
                     }
                     ForEach(effective.snapshot.groups) { group in
                         Button(group.name) { selectedGroupName = group.name }
@@ -355,7 +356,7 @@ struct NodesView: View {
                         Text(tunnel.isConnected
                              ? "已连接，全部测速走内核真实延迟"
                              : "未连接也能选节点，连接后生效；测速为 TCP 连通延迟")
-                            .font(.footnote).foregroundStyle(.secondary)
+                            .font(.footnote).foregroundStyle(Theme.secondaryText(scheme))
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 20)
                     }
@@ -490,8 +491,8 @@ struct NodesView: View {
         VStack(spacing: 10) {
             Image(systemName: "globe")
                 .font(.system(size: 28, weight: .light))
-                .foregroundStyle(.secondary)
-            Text(text).font(.subheadline).foregroundStyle(.secondary)
+                .foregroundStyle(Theme.secondaryText(scheme))
+            Text(text).font(.subheadline).foregroundStyle(Theme.secondaryText(scheme))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -618,7 +619,7 @@ struct ProfileDetailSheet: View {
 
     private func detailRow(_ label: String, _ value: String) -> some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(label).foregroundStyle(.secondary)
+            Text(label).foregroundStyle(Theme.secondaryText(scheme))
             Spacer()
             Text(value)
                 .font(.subheadline.monospacedDigit())

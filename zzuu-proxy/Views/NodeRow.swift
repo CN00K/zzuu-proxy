@@ -26,21 +26,21 @@ struct NodeRow: View, Equatable {
                         Text(type.uppercased())
                             .font(.caption2.monospaced())
                             .tracking(1)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Theme.secondaryText(scheme))
                     }
                 }
                 Spacer()
                 if InfoNode.isInfo(name) {
                     Text("—")
                         .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.secondaryText(scheme))
                 } else if let delay {
                     Text(verbatim: delay > 0 ? "\(delay) ms" : "超时")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(Self.delayColor(delay))
                 }
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(selected ? Theme.foreground(scheme) : Color.secondary.opacity(0.5))
+                    .foregroundStyle(selected ? Theme.foreground(scheme) : Theme.secondaryText(scheme).opacity(0.7))
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)

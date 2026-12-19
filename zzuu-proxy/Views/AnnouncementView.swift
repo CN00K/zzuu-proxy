@@ -12,14 +12,14 @@ struct AnnouncementCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Circle().fill(Theme.accentRed).frame(width: 7, height: 7)
+                Circle().fill(Theme.brandAccent(scheme)).frame(width: 7, height: 7)
                 Text("NOTICE / 公告")
                     .font(.caption.monospaced()).tracking(2)
                     .foregroundStyle(Theme.foreground(scheme))
                 Spacer()
                 Text("01")
                     .font(.title3.monospaced().weight(.bold))
-                    .foregroundStyle(Theme.accentRed)
+                    .foregroundStyle(Theme.brandAccent(scheme))
             }
             Rectangle().fill(Theme.foreground(scheme).opacity(0.85)).frame(height: 1)
             Text(announcement.title)
@@ -33,7 +33,7 @@ struct AnnouncementCard: View {
             if let date = announcement.date, !date.isEmpty {
                 Text(date)
                     .font(.caption.monospaced()).tracking(1)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.secondaryText(scheme))
             }
             HStack(spacing: 10) {
                 Button(dismissText) { onDismiss() }
@@ -45,7 +45,7 @@ struct AnnouncementCard: View {
                             Text(announcement.buttonText ?? "查看")
                             Image(systemName: "arrow.up.right")
                                 .font(.caption.weight(.bold))
-                                .foregroundStyle(Theme.accentRed)
+                                .foregroundStyle(Theme.brandAccent(scheme))
                         }
                     }
                     .buttonStyle(PaperCapsuleButtonStyle(primary: true, large: true,

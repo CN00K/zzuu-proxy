@@ -107,7 +107,7 @@ struct ConnectionsView: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label)
                 .font(.system(size: 9).monospaced()).tracking(0.5)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.secondaryText(scheme))
                 .lineLimit(1).minimumScaleFactor(0.7)
             Text(verbatim: value)
                 .font(.headline.weight(.bold).monospacedDigit())
@@ -120,7 +120,7 @@ struct ConnectionsView: View {
     private var searchField: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
-                .font(.subheadline).foregroundStyle(.secondary)
+                .font(.subheadline).foregroundStyle(Theme.secondaryText(scheme))
             TextField("搜索域名 / IP / 节点", text: $search)
                 .font(.subheadline)
                 .autocorrectionDisabled()
@@ -130,7 +130,7 @@ struct ConnectionsView: View {
                     search = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.secondaryText(scheme))
                 }
                 .buttonStyle(.plain)
             }
@@ -144,9 +144,9 @@ struct ConnectionsView: View {
     private var emptyState: some View {
         VStack(spacing: 10) {
             Image(systemName: "point.3.connected.trianglepath.dotted")
-                .font(.title2).foregroundStyle(.secondary)
+                .font(.title2).foregroundStyle(Theme.secondaryText(scheme))
             Text(emptyText)
-                .font(.subheadline).foregroundStyle(.secondary)
+                .font(.subheadline).foregroundStyle(Theme.secondaryText(scheme))
                 .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
@@ -205,10 +205,10 @@ private struct ConnectionRow: View, Equatable {
                     Spacer(minLength: 4)
                     Text(verbatim: info.network.uppercased())
                         .font(.caption2.monospaced().weight(.bold))
-                        .foregroundStyle(Theme.accentRed)
+                        .foregroundStyle(Theme.brandAccent(scheme))
                     Button(action: onClose) {
                         Image(systemName: "xmark.circle")
-                            .font(.body).foregroundStyle(.secondary)
+                            .font(.body).foregroundStyle(Theme.secondaryText(scheme))
                             .frame(width: 30, height: 30)
                             .contentShape(Rectangle())
                     }
@@ -223,7 +223,7 @@ private struct ConnectionRow: View, Equatable {
                         Image(systemName: "arrow.triangle.branch")
                     }
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.secondaryText(scheme))
                 }
                 HStack(spacing: 10) {
                     Text(verbatim: "↑ \(Format.bytes(info.upload))")
@@ -237,11 +237,11 @@ private struct ConnectionRow: View, Equatable {
                     }
                 }
                 .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.secondaryText(scheme))
                 if !info.rule.isEmpty {
                     Text(verbatim: ruleText)
                         .font(.caption2.monospaced())
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.secondaryText(scheme))
                         .lineLimit(1).truncationMode(.middle)
                 }
             }

@@ -65,6 +65,7 @@ struct HomeView: View {
                     .environmentObject(settingsStore)
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
+                    .presentationBackground(Theme.background(scheme))
             }
             .overlay {
                 if let announcement = announcements.pending {
@@ -89,7 +90,7 @@ struct HomeView: View {
     /// 新版本横幅：点按跳 Release 页下载，右侧关闭后同一版本不再提示
     private func updateBanner(_ update: UpdateChecker.ReleaseInfo) -> some View {
         HStack(spacing: 10) {
-            Circle().fill(Theme.accentRed).frame(width: 7, height: 7)
+            Circle().fill(Theme.brandAccent(scheme)).frame(width: 7, height: 7)
             Link(destination: update.url) {
                 HStack(spacing: 6) {
                     Text(verbatim: "有新版本 \(update.display)，点此下载")
@@ -97,9 +98,9 @@ struct HomeView: View {
                         .lineLimit(1).minimumScaleFactor(0.8)
                     Image(systemName: "arrow.up.right")
                         .font(.caption.weight(.bold))
-                        .foregroundStyle(Theme.accentRed)
+                        .foregroundStyle(Theme.brandAccent(scheme))
                 }
-                .foregroundStyle(Theme.background(scheme))
+                .foregroundStyle(Theme.onActive(scheme))
                 .contentShape(Rectangle())
             }
             Spacer(minLength: 4)
@@ -108,7 +109,7 @@ struct HomeView: View {
             } label: {
                 Image(systemName: "xmark")
                     .font(.caption.weight(.bold))
-                    .foregroundStyle(Theme.background(scheme).opacity(0.7))
+                    .foregroundStyle(Theme.onActive(scheme).opacity(0.7))
                     .frame(width: 28, height: 28)
                     .contentShape(Rectangle())
             }
@@ -117,7 +118,7 @@ struct HomeView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
-        .background(Theme.foreground(scheme),
+        .background(Theme.activeFill(scheme),
                     in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
@@ -136,11 +137,11 @@ struct HomeView: View {
                     .foregroundStyle(Theme.foreground(scheme))
                 Text("01")
                     .font(.title3.monospaced().weight(.bold))
-                    .foregroundStyle(Theme.accentRed)
+                    .foregroundStyle(Theme.brandAccent(scheme))
                 Spacer()
                 Text(appVersion)
                     .font(.caption.monospaced()).tracking(1)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.secondaryText(scheme))
             }
             Rectangle().fill(Theme.foreground(scheme).opacity(0.85)).frame(height: 1)
             HStack(alignment: .bottom, spacing: 12) {
@@ -153,12 +154,12 @@ struct HomeView: View {
                     Text("HOME OVERVIEW")
                 }
                 .font(.caption2.monospaced()).tracking(1.5)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.secondaryText(scheme))
                 .padding(.bottom, 8)
                 Spacer()
                 VStack(alignment: .trailing, spacing: 2) {
                     HStack(spacing: 5) {
-                        Circle().fill(tunnel.isConnected ? Theme.accentRed : Color.secondary)
+                        Circle().fill(tunnel.isConnected ? Theme.brandAccent(scheme) : Theme.secondaryText(scheme))
                             .frame(width: 6, height: 6)
                         Text(tunnel.isConnected ? "稳定运行中" : "未连接")
                             .font(.caption.weight(.semibold))
@@ -167,12 +168,12 @@ struct HomeView: View {
                         TimelineView(.periodic(from: .now, by: 1)) { _ in
                             Text("UPTIME \(uptimeText(since))")
                                 .font(.caption2.monospaced())
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Theme.secondaryText(scheme))
                         }
                     } else {
                         Text("UPTIME --:--:--")
                             .font(.caption2.monospaced())
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Theme.secondaryText(scheme))
                     }
                 }
                 .padding(.bottom, 8)
@@ -248,8 +249,8 @@ struct HomeView: View {
 
     private var pastelPanel: some View {
         ZStack(alignment: .topLeading) {
-            Pastel.gradient
-            GridPaper(lineColor: .white.opacity(0.16), spacing: 26)
+            Pastel.gradient(scheme)
+            GridPaper(lineColor: Theme.panelForeground(scheme).opacity(0.14), spacing: 26)
                 .drawingGroup()
             // 点阵世界地图：铺满右半、裁到右边缘，左淡不压节点名
             DotMatrixGlobe(region: regionCoordinate)
@@ -259,24 +260,24 @@ struct HomeView: View {
                 HStack(spacing: 8) {
                     HStack(spacing: 6) {
                         Circle()
-                            .fill(tunnel.isConnected ? Color.green : Theme.accentRed)
+                            .fill(tunnel.isConnected ? Color.green : Theme.brandAccent(scheme))
                             .frame(width: 8, height: 8)
                         Text(statusTitle).font(.subheadline.weight(.semibold))
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
-                    .background(.white.opacity(0.85), in: Capsule())
+                    .background(Theme.panelBubble(scheme, strong: true), in: Capsule())
                     Text(protocolLabel)
                         .font(.caption2.monospaced())
                         .tracking(0.5)
-                        .foregroundStyle(Theme.ink.opacity(0.75))
+                        .foregroundStyle(Theme.panelForeground(scheme).opacity(0.75))
                         .lineLimit(1)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
-                        .background(.white.opacity(0.45), in: Capsule())
+                        .background(Theme.panelBubble(scheme), in: Capsule())
                     Spacer()
                 }
-                .foregroundStyle(Theme.ink)
+                .foregroundStyle(Theme.panelForeground(scheme))
 
                 // 当前节点区：点按/长按快速切换
                 Button {
@@ -295,24 +296,24 @@ struct HomeView: View {
                             Spacer(minLength: 8)
                             Image(systemName: "arrow.up.right")
                                 .font(.caption.weight(.bold))
-                                .foregroundStyle(Theme.accentRed)
+                                .foregroundStyle(Theme.brandAccent(scheme))
                                 .frame(width: 22, height: 22)
-                                .background(.white.opacity(0.85), in: Circle())
+                                .background(Theme.panelBubble(scheme, strong: true), in: Circle())
                         }
                         HStack(spacing: 5) {
                             Image(systemName: "cellularbars")
                                 .font(.caption2)
-                                .foregroundStyle(Theme.accentRed)
+                                .foregroundStyle(Theme.brandAccent(scheme))
                             Text(nodeSubtitle)
                                 .font(.subheadline.monospacedDigit())
                                 .lineLimit(1).minimumScaleFactor(0.8)
-                                .foregroundStyle(Theme.ink.opacity(0.85))
+                                .foregroundStyle(Theme.panelForeground(scheme).opacity(0.85))
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
-                                .background(.white.opacity(0.45), in: Capsule())
+                                .background(Theme.panelBubble(scheme), in: Capsule())
                         }
                     }
-                    .foregroundStyle(Theme.ink)
+                    .foregroundStyle(Theme.panelForeground(scheme))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }
@@ -354,7 +355,7 @@ struct HomeView: View {
                             .multilineTextAlignment(.trailing)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 4)
-                            .background(.white.opacity(0.45),
+                            .background(Theme.panelBubble(scheme),
                                         in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         Text("+")
                     }
@@ -362,7 +363,7 @@ struct HomeView: View {
             }
             .font(.caption2.monospaced())
             .tracking(1)
-            .foregroundStyle(Theme.ink.opacity(0.65))
+            .foregroundStyle(Theme.panelForeground(scheme).opacity(0.65))
             .padding(14)
             .allowsHitTesting(false)
         }
@@ -412,7 +413,7 @@ struct HomeView: View {
             PaperCard(padding: 11) {
                 HStack(spacing: 8) {
                     Text("EXIT IP").font(.caption2.monospaced()).tracking(1)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.secondaryText(scheme))
                     Text("出口 IP").font(.subheadline)
                         .foregroundStyle(Theme.foreground(scheme))
                     Spacer()
@@ -426,7 +427,7 @@ struct HomeView: View {
                         .foregroundStyle(Theme.foreground(scheme))
                         .lineLimit(1).minimumScaleFactor(0.75)
                     Image(systemName: "arrow.clockwise")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(Theme.secondaryText(scheme))
                 }
             }
         }
@@ -454,7 +455,7 @@ struct HomeView: View {
                     Text("连接 CONNECTIONS")
                         .font(.system(size: 9).monospaced())
                         .tracking(0.5)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.secondaryText(scheme))
                         .lineLimit(1).minimumScaleFactor(0.7)
                     HStack(spacing: 5) {
                         Image(systemName: "point.3.connected.trianglepath.dotted")
@@ -469,7 +470,7 @@ struct HomeView: View {
                     .lineLimit(1).minimumScaleFactor(0.7)
                     Text("ACTIVE ›")
                         .font(.caption2.monospaced()).tracking(1)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.secondaryText(scheme))
                         .frame(height: 22, alignment: .topLeading)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -494,12 +495,12 @@ struct HomeView: View {
             Text(label)
                 .font(.system(size: 9).monospaced())
                 .tracking(0.5)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.secondaryText(scheme))
                 .lineLimit(1).minimumScaleFactor(0.7)
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Image(systemName: icon)
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.accentRed)
+                    .foregroundStyle(Theme.brandAccent(scheme))
                 Text(parts.first ?? value)
                     .font(.title2.weight(.bold).monospacedDigit())
                     .lineLimit(1).minimumScaleFactor(0.55)
@@ -536,10 +537,10 @@ struct HomeView: View {
                     .font(.headline.weight(.medium))
                     .frame(maxWidth: .infinity, minHeight: 46)
                     .foregroundStyle(tunnel.mode == mode
-                                     ? Theme.background(scheme)
+                                     ? Theme.onActive(scheme)
                                      : Theme.foreground(scheme))
                     .background(tunnel.mode == mode
-                                ? Theme.foreground(scheme) : Color.clear,
+                                ? Theme.activeFill(scheme) : Color.clear,
                                 in: Capsule())
                 }
                 .buttonStyle(.plain)
@@ -558,18 +559,18 @@ struct HomeView: View {
                 HStack(alignment: .center, spacing: 12) {
                     ZStack {
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(Theme.ink)
+                            .fill(Theme.activeFill(scheme))
                             .frame(width: 42, height: 42)
                         Text(String(profile.name.prefix(1)))
                             .font(.headline.weight(.bold))
-                            .foregroundStyle(.white)
-                        Circle().fill(Theme.accentRed)
+                            .foregroundStyle(Theme.onActive(scheme))
+                        Circle().fill(Theme.brandAccent(scheme))
                             .frame(width: 7, height: 7)
                             .offset(x: 15, y: 15)
                     }
                     Text(profile.name).font(.headline)
                         .foregroundStyle(Theme.foreground(scheme))
-                    Circle().fill(Theme.accentRed).frame(width: 7, height: 7)
+                    Circle().fill(Theme.brandAccent(scheme)).frame(width: 7, height: 7)
                     Spacer()
                     if profile.urlString != nil {
                         Button {
@@ -591,12 +592,12 @@ struct HomeView: View {
                 if let refreshNote {
                     Text(refreshNote)
                         .font(.footnote.monospacedDigit())
-                        .foregroundStyle(refreshNote.hasPrefix("刷新失败") ? .red : .secondary)
+                        .foregroundStyle(refreshNote.hasPrefix("刷新失败") ? .red : Theme.secondaryText(scheme))
                 }
                 if profile.kind == .manual {
                     Text(verbatim: "手动节点 \(store.manualNodes.count) 个")
                         .font(.subheadline.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.secondaryText(scheme))
                 } else if profile.total > 0 {
                     Text("剩余 \(Format.bytes(profile.remainingBytes)) / \(Format.bytes(profile.total))")
                         .font(.subheadline.monospacedDigit())
@@ -604,7 +605,7 @@ struct HomeView: View {
                         ZStack(alignment: .leading) {
                             Capsule().fill(Theme.grouped(scheme))
                             Capsule()
-                                .fill(Theme.accentRed)
+                                .fill(Theme.brandAccent(scheme))
                                 .frame(width: geo.size.width * usedFraction(profile))
                         }
                     }
@@ -617,7 +618,7 @@ struct HomeView: View {
                         }
                     }
                     .font(.footnote.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.secondaryText(scheme))
                 } else {
                     HStack {
                         Text("已用 \(Format.bytes(profile.usedBytes))")
@@ -627,7 +628,7 @@ struct HomeView: View {
                         }
                     }
                     .font(.footnote.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.secondaryText(scheme))
                 }
             }
         }
@@ -682,7 +683,7 @@ struct Sparkline: View {
                 baseline.move(to: CGPoint(x: 0, y: size.height - 3))
                 baseline.addLine(to: CGPoint(x: size.width, y: size.height - 3))
                 context.stroke(baseline,
-                               with: .color(Color.secondary.opacity(0.35)),
+                               with: .color(Theme.secondaryText(scheme).opacity(0.5)),
                                style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
                 return
             }
@@ -695,12 +696,12 @@ struct Sparkline: View {
                 if index == 0 { path.move(to: CGPoint(x: x, y: y)) }
                 else { path.addLine(to: CGPoint(x: x, y: y)) }
             }
-            context.stroke(path, with: .color(Theme.accentRed.opacity(0.85)), lineWidth: 1.4)
+            context.stroke(path, with: .color(Theme.brandAccent(scheme).opacity(0.85)), lineWidth: 1.4)
             var fill = path
             fill.addLine(to: CGPoint(x: size.width, y: size.height))
             fill.addLine(to: CGPoint(x: 0, y: size.height))
             fill.closeSubpath()
-            context.fill(fill, with: .color(Theme.accentRed.opacity(0.10)))
+            context.fill(fill, with: .color(Theme.brandAccent(scheme).opacity(0.10)))
         }
     }
 }
@@ -736,7 +737,7 @@ struct QuickSwitchSheet: View {
         NavigationStack {
             VStack(spacing: 12) {
                 HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    Image(systemName: "magnifyingglass").foregroundStyle(Theme.secondaryText(scheme))
                     TextField("搜索节点", text: $search)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -788,7 +789,7 @@ struct QuickSwitchSheet: View {
                             .stroke(Theme.hairline(scheme), lineWidth: 0.8))
                     }
                 } else {
-                    Text(store.selected == nil ? "先添加订阅" : "暂无节点").foregroundStyle(.secondary)
+                    Text(store.selected == nil ? "先添加订阅" : "暂无节点").foregroundStyle(Theme.secondaryText(scheme))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
 

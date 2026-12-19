@@ -8,7 +8,7 @@ extension Notification.Name {
 /// 图标/文字颜色同步过渡，页面交叉淡入淡出+方向位移，同一条弹簧曲线。
 /// 页面保活（ZStack 三页常驻，只改透明度/位移）：切页不重建列表、
 /// 不重算点阵地球 Canvas，120fps 下不掉帧。只学动画手感，不用他人素材；
-/// 配色保持 Sharkode 纸感原质感（纯黑胶囊指示器，不用玻璃材质）。
+/// 配色保持 Sharkode 纸感原质感（浅色纯黑胶囊、深色鼠尾草胶囊，不用玻璃材质）。
 struct ContentView: View {
     @Environment(\.colorScheme) private var scheme
     @State private var tab = 0
@@ -75,15 +75,15 @@ struct ContentView: View {
                             Text(tabs[index].title).font(.caption2)
                         }
                         .foregroundStyle(tab == index
-                                         ? Theme.paper
+                                         ? Theme.onActive(scheme)
                                          : Theme.foreground(scheme).opacity(0.65))
                         .animation(pageSpring, value: tab)
                         .frame(width: 76, height: 52)
                         .background {
                             if tab == index {
-                                // 原质感：纯黑胶囊（不用玻璃材质），只借滑动形变手感
+                                // 原质感：实色胶囊（不用玻璃材质），只借滑动形变手感
                                 Capsule()
-                                    .fill(Theme.ink)
+                                    .fill(Theme.activeFill(scheme))
                                     .scaleEffect(x: pillStretched ? 1.22 : 1,
                                                  y: pillStretched ? 0.92 : 1)
                                     .matchedGeometryEffect(id: "tabPill", in: tabPill)
@@ -94,7 +94,7 @@ struct ContentView: View {
                 }
             }
             .padding(5)
-            .background(.ultraThinMaterial, in: Capsule())
+            .background(Theme.card(scheme).opacity(scheme == .dark ? 0.96 : 0.92), in: Capsule())
             .overlay(Capsule().stroke(Theme.hairline(scheme), lineWidth: 0.8))
             .shadow(color: .black.opacity(0.08), radius: 14, y: 4)
             .padding(.bottom, 10)
