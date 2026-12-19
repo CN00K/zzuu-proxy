@@ -173,7 +173,7 @@ struct SettingsView: View {
         HStack {
             SettingRow(icon: icon, title: title)
             Spacer()
-            Text("\(value.wrappedValue)")
+            Text(verbatim: String(value.wrappedValue))
                 .font(.body.monospacedDigit())
                 .foregroundStyle(Theme.foreground(scheme))
             Stepper("", value: value, in: range)

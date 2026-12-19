@@ -41,7 +41,7 @@ struct AppSettings: Codable, Equatable {
     var fakeIPFilter: String = ""       // 每行一个域名
     // 局域网共享
     var lanEnabled: Bool = false
-    var lanPort: Int = 7890
+    var lanPort: Int = 7980
     // 测速
     var delayTestURL: String = "https://www.gstatic.com/generate_204"
     var delayTimeoutSeconds: Int = 5
@@ -57,7 +57,10 @@ struct AppSettings: Codable, Equatable {
 
     static func load() -> AppSettings {
         if let data = UserDefaults.standard.data(forKey: defaultsKey),
-           let decoded = try? JSONDecoder().decode(AppSettings.self, from: data) {
+           var decoded = try? JSONDecoder().decode(AppSettings.self, from: data) {
+            // 迁移：局域网默认端口 7890 -> 7980；仍是旧默认值的更新，
+            // 用户手动改过的其他端口不覆盖
+            if decoded.lanPort == 7890 { decoded.lanPort = 7980 }
             return decoded
         }
         // 迁移旧散键

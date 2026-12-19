@@ -357,7 +357,7 @@ struct HomeView: View {
                             .foregroundStyle(Theme.foreground(scheme))
                         Text("连接")
                             .font(.subheadline.weight(.semibold))
-                        Text("\(tunnel.traffic.connections)")
+                        Text(verbatim: String(tunnel.traffic.connections))
                             .font(.title2.weight(.bold).monospacedDigit())
                     }
                     .foregroundStyle(Theme.foreground(scheme))
@@ -474,7 +474,7 @@ struct HomeView: View {
                     }
                 }
                 if profile.kind == .manual {
-                    Text("手动节点 \(store.manualNodes.count) 个")
+                    Text(verbatim: "手动节点 \(store.manualNodes.count) 个")
                         .font(.subheadline.monospacedDigit())
                         .foregroundStyle(.secondary)
                 } else if profile.total > 0 {
@@ -681,7 +681,7 @@ struct QuickSwitchSheet: View {
                     } label: {
                         if testing {
                             if let progress = tunnel.testProgress {
-                                Label("测速 \(progress.done)/\(progress.total) · 取消", systemImage: "xmark")
+                                Label("测速 \(String(progress.done))/\(String(progress.total)) · 取消", systemImage: "xmark")
                             } else { ProgressView() }
                         } else { Label("全部测速", systemImage: "bolt") }
                     }

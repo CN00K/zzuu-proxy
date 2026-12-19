@@ -417,7 +417,7 @@ struct LanShareView: View {
                         HStack {
                             SettingRow(icon: "number", title: "端口")
                             Spacer()
-                            TextField("7890", text: $portText)
+                            TextField("7980", text: $portText)
                                 .keyboardType(.numberPad)
                                 .multilineTextAlignment(.trailing)
                                 .font(.body.monospacedDigit())
@@ -431,14 +431,14 @@ struct LanShareView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         MonoLabel(text: "Address / 其他设备这样填")
                         if let ip = LocalNetwork.lanIPv4() {
-                            Text("\(ip):\(settingsStore.settings.lanPort)")
+                            Text(verbatim: "\(ip):\(settingsStore.settings.lanPort)")
                                 .font(.title3.weight(.bold).monospacedDigit())
                                 .textSelection(.enabled)
                         } else {
                             Text("没拿到局域网 IP，确认已连 Wi-Fi")
                                 .foregroundStyle(.secondary)
                         }
-                        Text("HTTP 代理与 SOCKS5 同一个混合端口。其他设备 Wi-Fi 设置里把代理服务器填上面地址、端口填 \(settingsStore.settings.lanPort)，无需账号密码。")
+                        Text("HTTP 代理与 SOCKS5 同一个混合端口。其他设备 Wi-Fi 设置里把代理服务器填上面地址、端口填 \(String(settingsStore.settings.lanPort))，无需账号密码。")
                             .font(.footnote).foregroundStyle(.secondary)
                         Text(tunnel.isConnected
                              ? "隧道运行中，共享已随连接生效（改开关/端口后重连生效）"

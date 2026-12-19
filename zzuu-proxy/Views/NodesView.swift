@@ -321,7 +321,7 @@ struct NodesView: View {
             } label: {
                 if testingAll {
                     if let progress = tunnel.testProgress {
-                        Label("测速 \(progress.done)/\(progress.total) · 取消", systemImage: "xmark")
+                        Label("测速 \(String(progress.done))/\(String(progress.total)) · 取消", systemImage: "xmark")
                     } else {
                         ProgressView()
                     }
@@ -427,7 +427,7 @@ struct NodesView: View {
                 } label: {
                     if testingAll {
                         if let progress = tunnel.testProgress {
-                            Label("测速 \(progress.done)/\(progress.total) · 取消", systemImage: "xmark")
+                            Label("测速 \(String(progress.done))/\(String(progress.total)) · 取消", systemImage: "xmark")
                         } else { ProgressView() }
                     } else { Label("全部测速", systemImage: "bolt") }
                 }

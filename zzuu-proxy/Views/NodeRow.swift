@@ -35,7 +35,7 @@ struct NodeRow: View, Equatable {
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                 } else if let delay {
-                    Text(delay > 0 ? "\(delay) ms" : "超时")
+                    Text(verbatim: delay > 0 ? "\(delay) ms" : "超时")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(Self.delayColor(delay))
                 }

@@ -14,7 +14,7 @@ UI 为纸感编辑风：纸白底、墨字、红橙编号点缀、等宽大写�
 - **地区旗**：节点行/首页/快速切换裸放 App 自带旗图（flag-icons，MIT，64 个地区），无方框底、不用系统 emoji 旗；解析不出显示地球图标
 - **自定义规则**：DOMAIN/DOMAIN-SUFFIX/DOMAIN-KEYWORD/DOMAIN-REGEX/IP-CIDR/IP-CIDR6/GEOIP/GEOSITE/PROCESS-NAME/端口/MATCH，策略 DIRECT/REJECT/代理组，增删改、启停、排序，注入 rules 最前面
 - **订阅模板覆写**：YAML 文本编辑器（语法校验报错）+ 常用开关（DNS 模式、fake-ip 过滤、sniffer、IPv6、tcp-concurrent、统一延迟），模板顶层键覆盖订阅同名键
-- **局域网共享代理**：allow-lan + mixed-port（默认 7890 可改），显示本机局域网 IP:端口，HTTP/SOCKS5 同端口
+- **局域网共享代理**：allow-lan + mixed-port（默认 7980 可改），显示本机局域网 IP:端口，HTTP/SOCKS5 同端口
 - **节点检测**：连接状态下探测 Netflix/Disney+/YouTube/ChatGPT/Claude/TikTok 解锁与地区，拿不准显示未知
 - **延迟测速配置**：测速 URL、超时、并发数可调
 - **内核配置**：日志等级、IPv6、嗅探、TCP 并发、统一延迟、进程匹配
@@ -56,7 +56,7 @@ GitHub Actions（`.github/workflows/build.yml`）在 macos-26 runner 上：
 4. 节点页点另一张配置卡，连接中热切换成功（失败会明确提示需重连）
 5. 手动节点：粘贴分享链接添加成功并能连接；坏链接明确报错
 6. 地区旗裸放显示正常，无方框底
-7. 自定义规则/模板覆写保存后连接生效；局域网共享开启后其他设备填 IP:7890 能上网
+7. 自定义规则/模板覆写保存后连接生效；局域网共享开启后其他设备填 IP:7980 能上网
 8. 节点检测出结果（解锁/地区/未知）；隐藏 VPN 图标重连后状态栏无 VPN 图标
 9. 小组件添加后显示状态；快捷指令三动作可用；自动更新与到期提醒正常
 
