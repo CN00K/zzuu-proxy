@@ -816,6 +816,7 @@ final class TunnelManager: ObservableObject {
         let providerID = (manager?.protocolConfiguration as? NETunnelProviderProtocol)?
             .providerBundleIdentifier ?? "（尚无 VPN 配置）"
         var helloLine = "通道探活 hello：未连接未探"
+        var routeLine = "实际路由：未连接，无扩展记录"
         if isConnected {
             // hello 不碰内核：回=通道通（带扩展 pid/boot/service 真实状态），
             // 不回=sendProviderMessage 通道/会话问题，与内核无关
@@ -825,6 +826,7 @@ final class TunnelManager: ObservableObject {
                     + "serviceRunning=\(hello["serviceRunning"] as? Bool ?? false) "
                     + "serviceStatus=\(hello["serviceStatus"] as? String ?? "?") "
                     + "\(hello["cmdDiag"] as? String ?? "")"
+                routeLine = "实际路由：\(hello["routeSummary"] as? String ?? "扩展未回（旧版扩展）")"
             } else {
                 helloLine = "通道探活 hello：无回包（通道/会话层问题，非内核）"
             }
@@ -838,7 +840,8 @@ final class TunnelManager: ObservableObject {
         let diagnostics = "== 诊断 ==\n\(TunnelIdentifiers.diagnosticText)\n"
             + "VPN 配置数：\(allManagers.count) \(managersSummary)\n"
             + "当前 session 状态：\(sessionStatus)\n"
-            + "路由模式：\((manager?.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration?["hideVPNIcon"] as? Bool == true ? "拆分/1（隐藏 VPN 图标）" : "默认路由")\n"
+            + "路由模式：\((manager?.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration?["hideVPNIcon"] as? Bool == true ? "留0段阶梯表（隐藏 VPN 图标）" : "默认路由")\n"
+            + routeLine + "\n"
             + (UserDefaults.standard.string(forKey: "lastKernelConfig") ?? "内核配置：尚无启动记录") + "\n"
             + "当前 VPN 配置 providerBundleIdentifier：\(providerID)\n"
             + "隧道状态：\(status.rawValue)\n"

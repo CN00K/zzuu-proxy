@@ -132,7 +132,7 @@ struct SettingsView: View {
                 toggleRow(icon: "timer", title: "统一延迟", subtitle: "测速去掉握手差异，延迟更可比", isOn: $settingsStore.settings.unifiedDelay)
                 RowDivider()
                 toggleRow(icon: "eye.slash", title: "隐藏 VPN 图标",
-                          subtitle: hideVPNNote ?? "拆分默认路由实现，切换后自动重连生效",
+                          subtitle: hideVPNNote ?? "路由整形实现，切换后自动重连生效",
                           isOn: $settingsStore.settings.hideVPNIcon)
                     .disabled(hideVPNBusy)
                     .onChange(of: settingsStore.settings.hideVPNIcon) { _, newValue in
