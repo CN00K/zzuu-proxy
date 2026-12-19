@@ -124,7 +124,7 @@ struct HomeView: View {
     // MARK: - 页眉（对齐定版预览）
 
     private var appVersion: String {
-        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.1.0"
+        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.2.0"
         return "V\(v)"
     }
 

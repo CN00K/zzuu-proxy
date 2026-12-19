@@ -27,7 +27,7 @@ final class UpdateChecker: ObservableObject {
     private var checkedThisLaunch = false
 
     static var currentVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.1.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.2.0"
     }
 
     static var currentBuild: Int {
