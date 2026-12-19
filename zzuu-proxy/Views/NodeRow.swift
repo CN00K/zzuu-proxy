@@ -30,7 +30,11 @@ struct NodeRow: View, Equatable {
                     }
                 }
                 Spacer()
-                if let delay {
+                if InfoNode.isInfo(name) {
+                    Text("—")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                } else if let delay {
                     Text(delay > 0 ? "\(delay) ms" : "超时")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(Self.delayColor(delay))

@@ -32,6 +32,9 @@ struct FlagView: View {
                     .scaledToFill()
                     .frame(width: width, height: height)
                     .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                    // hairline 边框：日本等白底旗在白卡上也能看出轮廓
+                    .overlay(RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .stroke(Theme.hairline(scheme), lineWidth: 0.8))
             } else {
                 Image(systemName: "globe")
                     .resizable()

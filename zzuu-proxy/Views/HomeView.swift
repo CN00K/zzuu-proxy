@@ -265,7 +265,8 @@ struct HomeView: View {
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(regionLabel)
-                        Text("+")
+                        // 原在左下会被断开按钮压住，挪到左上第二行
+                        Text(regionShort)
                     }
                     Spacer()
                     Text("+")
@@ -273,7 +274,6 @@ struct HomeView: View {
                 Spacer()
                 HStack(alignment: .bottom) {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(regionShort)
                         Text("+")
                     }
                     Spacer()

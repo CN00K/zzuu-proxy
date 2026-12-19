@@ -90,6 +90,8 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
     /// 覆写配置被内核拒绝时的兜底（订阅原文净化版）
     var fallbackYAML: String?
     private(set) var service: ClashBoxService?
+    /// 扩展内并发测速器（worker 线程直调 ClashURLTest，结果主 App 轮询读）
+    let sweep = URLTestSweep()
     private var bridge: PacketFlowBridge?
     /// 长-lived packetFlow 读包装（与参照工程一致，整个扩展进程只建一个，
     /// 避免每次 openTun 新建包装导致 readPackets 完成回调互相顶替）
@@ -302,8 +304,33 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
             return okJSON()
         case "urltest":
             guard let name = request["name"] as? String else { return jsonError("missing name") }
+            let began = Date()
             let delay = ClashURLTest(name, request["url"] as? String ?? "")
-            return Data("{\"delay\":\(delay)}".utf8)
+            let elapsed = Int(Date().timeIntervalSince(began) * 1000)
+            return jsonObject(["delay": Int(delay), "elapsedMs": elapsed])
+        case "urltestSweep":
+            // 扩展内并发测速（参照 Clash-Client 的 sweep 形态）：主 App 只发一条
+            // 启动消息 + 轮询读取，避免多条 provider 消息并发互相顶回调/被系统串行化，
+            // 旧版 8 条 urltest 消息并发是连接态全超时的首要嫌疑。
+            guard let probes = request["probes"] as? [[String: Any]], !probes.isEmpty else {
+                return jsonError("missing probes")
+            }
+            let width = (request["width"] as? NSNumber)?.intValue ?? 8
+            let id = sweep.start(probes: probes.compactMap { entry in
+                (entry["name"] as? String).map {
+                    (name: $0, url: entry["url"] as? String ?? "")
+                }
+            }, width: width)
+            return jsonObject(["sweep": NSNumber(value: id), "count": probes.count])
+        case "urltestSweepRead":
+            guard let id = (request["sweep"] as? NSNumber)?.uint64Value,
+                  let reading = sweep.read(id) else {
+                return jsonError("unknown sweep")
+            }
+            return jsonObject(reading)
+        case "urltestSweepStop":
+            sweep.stop((request["sweep"] as? NSNumber)?.uint64Value)
+            return okJSON()
         case "reload":
             guard let yaml = request["configYAML"] as? String, !yaml.isEmpty else {
                 return jsonError("missing configYAML")
@@ -335,10 +362,12 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
         func num(_ root: [String: Any], _ keys: [String]) -> Int64 {
             for key in keys {
                 if let n = root[key] as? NSNumber { return n.int64Value }
+                if let s = root[key] as? String, let v = Int64(s) { return v }
             }
             return 0
         }
-        let traffic = parse(ClashTrafficJSON())
+        let trafficRaw = ClashTrafficJSON()
+        let traffic = parse(trafficRaw)
         let connectionsRoot = parse(ClashConnectionsJSON())
         let statusRoot = parse(ClashStatusJSON())
         var upTotal = num(traffic, ["upTotal", "uploadTotal"])
@@ -357,6 +386,9 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
             "mode": (statusRoot["mode"] as? String) ?? (statusRoot["Mode"] as? String) ?? "",
             "trafficKeys": traffic.keys.sorted().joined(separator: ","),
             "connectionsKeys": connectionsRoot.keys.sorted().joined(separator: ","),
+            // 原始响应（只有数字键值，脱敏）+ 内核是否在跑，日志诊断段定位用
+            "trafficRaw": String(trafficRaw.prefix(240)),
+            "serviceRunning": service != nil,
         ])
     }
 
@@ -774,5 +806,83 @@ final class LogBatchWriter: NSObject, ClashLogBatchWriterProtocol {
               let lines = (try? JSONSerialization.jsonObject(with: Data(linesJSON.utf8))) as? [String]
         else { return }
         for line in lines { sink(line) }
+    }
+}
+
+/// 扩展内并发测速：width 个 worker 线程逐个直调 ClashURLTest（内核固定 5 秒超时、
+/// 失败返回 -1），结果按下标存好，主 App 经 urltestSweepRead 轮询读取。
+/// 形态对齐参照 Clash-Client 的 ClashURLTestSweep（其 iOS 主 App 亦不并发发
+/// 多条 provider 消息测速）。新 sweep 启动即作废旧的；stop 后 worker 不再取新探针。
+final class URLTestSweep: @unchecked Sendable {
+    private let lock = NSLock()
+    private var sweepID: UInt64 = 0
+    private var probes: [(name: String, url: String)] = []
+    private var delays: [Int?] = []
+    private var elapsedMs: [Int?] = []
+    private var next = 0
+    private var workers = 0
+    private var stopped = true
+
+    func start(probes: [(name: String, url: String)], width: Int) -> UInt64 {
+        lock.lock()
+        sweepID &+= 1
+        let id = sweepID
+        self.probes = probes
+        delays = Array(repeating: nil, count: probes.count)
+        elapsedMs = Array(repeating: nil, count: probes.count)
+        next = 0
+        stopped = false
+        let count = min(max(width, 1), 10, probes.count)
+        workers = count
+        lock.unlock()
+        for _ in 0..<count {
+            let thread = Thread { [weak self] in self?.work(id) }
+            thread.name = "zzuu.urltest.sweep"
+            thread.start()
+        }
+        return id
+    }
+
+    func read(_ id: UInt64) -> [String: Any]? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard id == sweepID else { return nil }
+        return [
+            "sweep": NSNumber(value: id),
+            "done": stopped || workers == 0,
+            "stopped": stopped,
+            "delays": delays.map { $0.map { NSNumber(value: $0) as Any } ?? NSNull() },
+            "elapsedMs": elapsedMs.map { $0.map { NSNumber(value: $0) as Any } ?? NSNull() },
+        ]
+    }
+
+    func stop(_ id: UInt64?) {
+        lock.lock()
+        if id == nil || id == sweepID { stopped = true }
+        lock.unlock()
+    }
+
+    private func work(_ id: UInt64) {
+        while true {
+            lock.lock()
+            guard id == sweepID, !stopped, next < probes.count else {
+                if id == sweepID { workers -= 1 }
+                lock.unlock()
+                return
+            }
+            let index = next
+            next += 1
+            let probe = probes[index]
+            lock.unlock()
+            let began = Date()
+            let delay = ClashURLTest(probe.name, probe.url)
+            let elapsed = Int(Date().timeIntervalSince(began) * 1000)
+            lock.lock()
+            if id == sweepID {
+                delays[index] = Int(delay)
+                elapsedMs[index] = elapsed
+            }
+            lock.unlock()
+        }
     }
 }

@@ -265,9 +265,11 @@ struct DotMatrixGlobe: View {
             let centerLat = min(max(region?.lat ?? 22, -5), 40)
             let lo0 = centerLon * .pi / 180
             let la0 = centerLat * .pi / 180
-            let cx = size.width * 0.80
-            let cy = size.height * 0.44
-            let radius = size.height * 0.66
+            // 中心别太靠右：旧版 0.80+大半径把地区定位点推到右缘稀疏海域，
+            // 看着像落在太平洋；0.72 让地区陆地在面板内看得见
+            let cx = size.width * 0.72
+            let cy = size.height * 0.46
+            let radius = size.height * 0.60
             let dotR = min(max(radius / 95, 1.0), 1.7)
             let dotColor = Color(red: 0.16, green: 0.18, blue: 0.55)
             func project(lon: Double, lat: Double) -> (CGPoint, Double) {

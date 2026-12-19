@@ -124,6 +124,19 @@ struct ProxiesSnapshot: Equatable {
     var globalNow: String? { groups.first(where: { $0.name == "GLOBAL" })?.now }
 }
 
+/// 机场信息伪节点（剩余流量/到期/重置提醒等）：不是真节点，不参与测速、不显示超时
+enum InfoNode {
+    private static let markers = [
+        "剩余流量", "套餐到期", "距离下次重置", "下次重置剩余", "流量重置",
+        "到期时间", "过期时间", "剩余天数", "官网地址", "订阅地址",
+        "remaining traffic", "expire date", "expiration",
+    ]
+    static func isInfo(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        return markers.contains { lower.contains($0) }
+    }
+}
+
 // MARK: - 流量
 
 struct TrafficSnapshot: Equatable {
