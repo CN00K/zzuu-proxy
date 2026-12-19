@@ -299,6 +299,27 @@ struct SettingsView: View {
                 }
                 Text("本软件以 GPLv3 开源发布，全部功能免费；内核 Mihomo（Clash Meta）。源码与问题反馈见上方仓库。")
                     .font(.footnote).foregroundStyle(.secondary)
+                if let issuesURL = URL(
+                    string: "https://github.com/CN00K/zzuu-proxy/issues/new") {
+                    Link(destination: issuesURL) {
+                        HStack(spacing: 10) {
+                            Image(systemName: "bubble.left.and.text.bubble.right")
+                                .foregroundStyle(Theme.foreground(scheme))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("意见反馈")
+                                    .font(.subheadline)
+                                    .foregroundStyle(Theme.foreground(scheme))
+                                Text("在 GitHub 提交问题 / 建议")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "arrow.up.right")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(Theme.accentRed)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                }
                 Text("快捷指令：开启代理 / 关闭代理 / 切换代理")
                     .font(.footnote).foregroundStyle(.secondary)
                 Text(TunnelIdentifiers.diagnosticText)
