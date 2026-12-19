@@ -87,11 +87,14 @@ struct SettingsView: View {
         SettingsSection(label: "Kernel / 内核配置") {
             VStack(spacing: 0) {
                 HStack {
-                    SettingRow(icon: "text.badge.checkmark", title: "日志等级")
+                    SettingRow(icon: "text.badge.checkmark", title: "日志等级",
+                               subtitle: "推荐 info 正常")
                     Spacer()
                     Picker("日志等级", selection: $settingsStore.settings.logLevel) {
-                        ForEach(["debug", "info", "warning", "error", "silent"], id: \.self) {
-                            Text($0).tag($0)
+                        ForEach([("debug", "debug 调试"), ("info", "info 正常"),
+                                 ("warning", "warning 警告"), ("error", "error 仅错误"),
+                                 ("silent", "silent 关闭")], id: \.0) { level in
+                            Text(level.1).tag(level.0)
                         }
                     }
                     .pickerStyle(.menu)
