@@ -127,7 +127,7 @@ struct NodesView: View {
                 ForEach(store.subscriptions) { profile in
                     configCard(profile)
                 }
-                manualCard
+                if !store.manualNodes.isEmpty { manualCard }
                 addCard
             }
             .padding(.horizontal, 20)
@@ -243,6 +243,7 @@ struct NodesView: View {
     private var addArea: some View {
         PaperCard(radius: 18) {
             VStack(alignment: .leading, spacing: 12) {
+                ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     Button("订阅链接") { addTab = 0 }
                         .buttonStyle(PaperCapsuleButtonStyle(primary: addTab == 0, large: false))
@@ -257,6 +258,8 @@ struct NodesView: View {
                         Label("文件", systemImage: "folder")
                     }
                     .buttonStyle(PaperCapsuleButtonStyle(primary: false, large: false))
+                }
+                .fixedSize(horizontal: true, vertical: false)
                 }
                 if addTab == 0 {
                     HStack(spacing: 8) {

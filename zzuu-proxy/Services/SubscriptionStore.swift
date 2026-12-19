@@ -45,6 +45,10 @@ final class SubscriptionStore: ObservableObject {
             selectedID = UUID(uuidString: raw)
         }
         if selectedID == nil { selectedID = subscriptions.first?.id }
+        // 空手动节点不显示卡片：选中它时自动切回第一个订阅，别留空页
+        if selectedID == ManualConfig.profileID, manualNodes.isEmpty {
+            selectedID = subscriptions.first?.id
+        }
         if let data = UserDefaults.standard.data(forKey: "nodeSelections"),
            let saved = try? JSONDecoder().decode([String: [String: String]].self, from: data) {
             selections = saved
@@ -234,6 +238,9 @@ final class SubscriptionStore: ObservableObject {
     func deleteManualNode(_ node: ManualNode) {
         manualNodes.removeAll(where: { $0.id == node.id })
         persistManual()
+        if manualNodes.isEmpty, selectedID == ManualConfig.profileID {
+            selectedID = subscriptions.first?.id
+        }
     }
 
     func renameManualNode(_ node: ManualNode, to name: String) throws {
