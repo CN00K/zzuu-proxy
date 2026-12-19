@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct SettingsView: View {
     @EnvironmentObject private var settingsStore: SettingsStore
@@ -251,6 +252,13 @@ struct SettingsView: View {
             .buttonStyle(PaperCapsuleButtonStyle(primary: appearance == value, large: false))
     }
 
+    private var appVersionText: String {
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"]
+            as? String ?? "1.0.0"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
+        return build.isEmpty ? version : "\(version) (\(build))"
+    }
+
     private var aboutSection: some View {
         SettingsSection(label: "About / 关于") {
             VStack(alignment: .leading, spacing: 10) {
@@ -258,11 +266,38 @@ struct SettingsView: View {
                     Text("zzuu-proxy").font(.headline)
                         .foregroundStyle(Theme.foreground(scheme))
                     Spacer()
-                    Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0")
+                    Text(verbatim: appVersionText)
                         .font(.subheadline.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
-                Text("内核 Mihomo（Clash Meta）· GPLv3 开源 · 全部功能免费")
+                HStack {
+                    Text("作者").font(.subheadline)
+                        .foregroundStyle(Theme.foreground(scheme))
+                    Spacer()
+                    Text("ZZUU").font(.subheadline.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+                // 仓库地址：点按跳转，长按复制（textSelection）
+                if let repoURL = URL(string: "https://github.com/CN00K/zzuu-proxy") {
+                    Link(destination: repoURL) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.up.right.square")
+                            Text(verbatim: "github.com/CN00K/zzuu-proxy")
+                                .font(.subheadline.monospaced())
+                                .lineLimit(1).minimumScaleFactor(0.8)
+                        }
+                        .foregroundStyle(Theme.accentRed)
+                    }
+                    .contextMenu {
+                        Button {
+                            UIPasteboard.general.string =
+                                "https://github.com/CN00K/zzuu-proxy"
+                        } label: {
+                            Label("复制仓库地址", systemImage: "doc.on.doc")
+                        }
+                    }
+                }
+                Text("本软件以 GPLv3 开源发布，全部功能免费；内核 Mihomo（Clash Meta）。源码与问题反馈见上方仓库。")
                     .font(.footnote).foregroundStyle(.secondary)
                 Text("快捷指令：开启代理 / 关闭代理 / 切换代理")
                     .font(.footnote).foregroundStyle(.secondary)
