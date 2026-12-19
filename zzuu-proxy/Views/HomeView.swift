@@ -19,6 +19,7 @@ struct HomeView: View {
                     homeHeader
                     pastelPanel
                     rateCard
+                    exitIPRow
                     modeSection
                     if let profile = store.selected { profileCard(profile) }
                     if let error = tunnel.lastError {
@@ -34,7 +35,19 @@ struct HomeView: View {
             }
             .pageBackground()
             .navigationBarHidden(true)
-            .onAppear { tunnel.homeVisible = true }
+            .onAppear {
+                tunnel.homeVisible = true
+                if tunnel.isConnected { Task { await tunnel.refreshExitIP() } }
+            }
+            .onChange(of: tunnel.isConnected) { _, connected in
+                if connected { Task { await tunnel.refreshExitIP() } }
+            }
+            .onChange(of: currentNodeName) { _, _ in
+                if tunnel.isConnected { Task { await tunnel.refreshExitIP() } }
+            }
+            .onChange(of: tunnel.mode) { _, _ in
+                if tunnel.isConnected { Task { await tunnel.refreshExitIP() } }
+            }
             .onDisappear { tunnel.homeVisible = false }
             .sheet(isPresented: $showQuickSwitch) {
                 QuickSwitchSheet()
@@ -218,8 +231,8 @@ struct HomeView: View {
                                 .font(.system(size: 27, weight: .bold))
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.6)
-                                .layoutPriority(1)
                                 .truncationMode(.tail)
+                            Spacer(minLength: 8)
                             Image(systemName: "arrow.up.right")
                                 .font(.caption.weight(.bold))
                                 .foregroundStyle(Theme.accentRed)
@@ -233,7 +246,10 @@ struct HomeView: View {
                             Text(nodeSubtitle)
                                 .font(.subheadline.monospacedDigit())
                                 .lineLimit(1).minimumScaleFactor(0.8)
-                                .foregroundStyle(Theme.ink.opacity(0.75))
+                                .foregroundStyle(Theme.ink.opacity(0.85))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(.white.opacity(0.45), in: Capsule())
                         }
                     }
                     .foregroundStyle(Theme.ink)
@@ -330,6 +346,35 @@ struct HomeView: View {
         case .disconnecting: return "断开中…"
         default: return "未连接"
         }
+    }
+
+    /// 出口 IP 行（速率卡下方，点按手动刷新；未连接不编造）
+    private var exitIPRow: some View {
+        Button {
+            Task { await tunnel.refreshExitIP() }
+        } label: {
+            PaperCard {
+                HStack(spacing: 8) {
+                    Text("EXIT IP").font(.caption2.monospaced()).tracking(1)
+                        .foregroundStyle(.secondary)
+                    Text("出口 IP").font(.subheadline)
+                        .foregroundStyle(Theme.foreground(scheme))
+                    Spacer()
+                    if tunnel.exitIPLoading {
+                        ProgressView().controlSize(.small)
+                    }
+                    Text(verbatim: tunnel.isConnected
+                         ? (tunnel.exitIPText ?? "查询中…")
+                         : "未连接")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(Theme.foreground(scheme))
+                        .lineLimit(1).minimumScaleFactor(0.75)
+                    Image(systemName: "arrow.clockwise")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - 速率卡

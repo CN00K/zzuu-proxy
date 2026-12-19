@@ -11,6 +11,9 @@ final class TunnelManager: ObservableObject {
     @Published private(set) var uploadHistory: [Int64] = []
     @Published private(set) var downloadHistory: [Int64] = []
     @Published var lastError: String?
+    /// 出口 IP 显示文本（IP · 国家 城市），nil = 未查/查询中
+    @Published private(set) var exitIPText: String?
+    @Published private(set) var exitIPLoading = false
     /// 上次隧道断开/启动失败记录（落盘 UserDefaults，未连接时日志页也能看）
     @Published private(set) var lastFailureRecord: String? =
         UserDefaults.standard.string(forKey: "lastTunnelFailure")
@@ -110,6 +113,55 @@ final class TunnelManager: ObservableObject {
 
     func stop() {
         manager?.connection.stopVPNTunnel()
+    }
+
+    /// 查询出口 IP：App 流量经隧道出去，境外查询端点多路兜底，
+    /// 规则模式下境外域名一般走代理组；失败显示可重试，不编造。
+    func refreshExitIP() async {
+        guard isConnected else { exitIPText = nil; return }
+        guard !exitIPLoading else { return }
+        exitIPLoading = true
+        defer { exitIPLoading = false }
+        // 给切节点/切模式后的路由一点生效时间
+        try? await Task.sleep(nanoseconds: 600_000_000)
+        let endpoints = [
+            "https://ipapi.co/json/",
+            "https://ipinfo.io/json",
+            "https://www.cloudflare.com/cdn-cgi/trace",
+        ]
+        for endpoint in endpoints {
+            guard let url = URL(string: endpoint) else { continue }
+            var request = URLRequest(url: url, timeoutInterval: 6)
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            let config = URLSessionConfiguration.ephemeral
+            config.timeoutIntervalForRequest = 6
+            guard let (data, response) = try? await URLSession(configuration: config)
+                    .data(for: request),
+                  (response as? HTTPURLResponse)?.statusCode == 200 else { continue }
+            if let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let ip = root["ip"] as? String, !ip.isEmpty {
+                let country = (root["country_name"] as? String)
+                    ?? (root["country"] as? String) ?? ""
+                let city = root["city"] as? String ?? ""
+                let place = [country, city].filter { !$0.isEmpty }
+                    .joined(separator: " ")
+                exitIPText = place.isEmpty ? ip : "\(ip) · \(place)"
+                return
+            }
+            // cloudflare trace 纯文本：ip= / loc=
+            let text = String(data: data, encoding: .utf8) ?? ""
+            var fields: [String: String] = [:]
+            for line in text.split(separator: "\n") {
+                let kv = line.split(separator: "=", maxSplits: 1)
+                if kv.count == 2 { fields[String(kv[0])] = String(kv[1]) }
+            }
+            if let ip = fields["ip"], !ip.isEmpty {
+                let loc = fields["loc"] ?? ""
+                exitIPText = loc.isEmpty ? ip : "\(ip) · \(loc)"
+                return
+            }
+        }
+        exitIPText = "查询失败，点按重试"
     }
 
     /// 连接中切换配置：经 provider 消息让扩展 reload 内核，不断隧道。
