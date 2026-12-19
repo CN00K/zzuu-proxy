@@ -6,6 +6,7 @@ struct ZzuuProxyApp: App {
     @StateObject private var tunnel = TunnelManager()
     @StateObject private var settingsStore = SettingsStore()
     @StateObject private var updateChecker = UpdateChecker()
+    @StateObject private var announcements = AnnouncementService()
     @AppStorage("appearance") private var appearance = "system"
     @Environment(\.scenePhase) private var scenePhase
 
@@ -16,8 +17,10 @@ struct ZzuuProxyApp: App {
                 .environmentObject(tunnel)
                 .environmentObject(settingsStore)
                 .environmentObject(updateChecker)
+                .environmentObject(announcements)
                 .preferredColorScheme(colorScheme)
                 .task {
+                    await announcements.fetchOnLaunch()
                     await updateChecker.checkOnLaunch()
                     await store.autoUpdateIfNeeded(settings: settingsStore.settings)
                     store.scheduleExpiryNotifications(enabled: settingsStore.settings.notifyExpire)

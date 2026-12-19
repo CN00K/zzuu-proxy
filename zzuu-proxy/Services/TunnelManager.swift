@@ -45,6 +45,9 @@ final class TunnelManager: ObservableObject {
     /// 最近一次测速原始结果（节点+delay+耗时，脱敏），日志页诊断段展示
     @Published private(set) var lastTestDiagnostic: String? =
         UserDefaults.standard.string(forKey: "lastTestDiagnostic")
+    /// 最近一次选节点同步结果（同步了哪些手动组/失败组），日志页诊断段展示
+    @Published private(set) var lastSelectDiagnostic: String? =
+        UserDefaults.standard.string(forKey: "lastSelectDiagnostic")
     /// 连接前选好的节点，隧道连上后下发内核
     private var pendingSelections: [String: String] = [:]
     /// 最近命令结果分类（guard 失败/发送抛错/超时/回包字节/扩展 error 原文），
@@ -421,16 +424,43 @@ final class TunnelManager: ObservableObject {
         proxies = snapshot
     }
 
+    /// 内置项不扩散：选 DIRECT/REJECT 只切当前组，避免把规则组也切成直连
+    static func isBuiltin(_ node: String) -> Bool {
+        ["DIRECT", "REJECT"].contains(node.uppercased())
+    }
+
+    /// 选节点同步所有手动组：含该节点的 Selector 组（含 GLOBAL）一并切换，
+    /// 自动组（url-test/fallback/load-balance）不动；个别组失败不阻断整体。
     func select(group: String, node: String) async {
-        let encoded = group.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? group
-        if await !restWrite(path: "/proxies/\(encoded)", method: "PUT", body: ["name": node]) {
-            let encoded = group.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? group
-            if await !restWrite(path: "/proxies/\(encoded)", method: "PUT", body: ["name": node]) {
-                _ = await sendCommand(["cmd": "select", "group": group, "name": node])
+        var targets = [group]
+        if !Self.isBuiltin(node) {
+            for proxyGroup in proxies.groups
+            where proxyGroup.isSelectable && proxyGroup.name != group
+                && proxyGroup.members.contains(node) {
+                targets.append(proxyGroup.name)
             }
         }
+        var failed: [String] = []
+        for target in targets {
+            if await !putSelect(group: target, node: node) { failed.append(target) }
+        }
+        let text = "选节点：\(node) 同步组[\(targets.joined(separator: "、"))]"
+            + (failed.isEmpty ? " 全部成功" : " 失败[\(failed.joined(separator: "、"))]")
+        lastSelectDiagnostic = text
+        UserDefaults.standard.set(text, forKey: "lastSelectDiagnostic")
         await refreshProxies()
         if isConnected { Task { await refreshExitIP() } }
+    }
+
+    private func putSelect(group: String, node: String) async -> Bool {
+        let encoded = group.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? group
+        if await restWrite(path: "/proxies/\(encoded)", method: "PUT", body: ["name": node]) {
+            return true
+        }
+        if await restWrite(path: "/proxies/\(encoded)", method: "PUT", body: ["name": node]) {
+            return true
+        }
+        return await sendCommand(["cmd": "select", "group": group, "name": node]) != nil
     }
 
     func setMode(_ newMode: ProxyMode) async {
@@ -640,14 +670,24 @@ final class TunnelManager: ObservableObject {
     /// 把未连接时存下的组内选择下发内核（组/节点不存在则跳过）
     func applySelections(_ selections: [String: String]) async {
         guard isConnected, !selections.isEmpty else { return }
-        for (group, node) in selections {
-            guard let proxyGroup = proxies.groups.first(where: { $0.name == group }),
-                  proxyGroup.isSelectable, proxyGroup.members.contains(node) else { continue }
-            let encoded = group.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? group
-            if await !restWrite(path: "/proxies/\(encoded)", method: "PUT", body: ["name": node]) {
-                _ = await sendCommand(["cmd": "select", "group": group, "name": node])
+        // 离线预选同步意图：非内置节点扩散到所有含它的手动组（旧记录只有一组也补齐）
+        var expanded = selections
+        for (_, node) in selections where !Self.isBuiltin(node) {
+            for proxyGroup in proxies.groups
+            where proxyGroup.isSelectable && proxyGroup.members.contains(node) {
+                expanded[proxyGroup.name] = node
             }
         }
+        var failed: [String] = []
+        for (group, node) in expanded {
+            guard let proxyGroup = proxies.groups.first(where: { $0.name == group }),
+                  proxyGroup.isSelectable, proxyGroup.members.contains(node) else { continue }
+            if await !putSelect(group: group, node: node) { failed.append(group) }
+        }
+        let text = "选节点（连接应用）：同步组[\(expanded.keys.sorted().joined(separator: "、"))]"
+            + (failed.isEmpty ? " 全部成功" : " 失败[\(failed.joined(separator: "、"))]")
+        lastSelectDiagnostic = text
+        UserDefaults.standard.set(text, forKey: "lastSelectDiagnostic")
         await refreshProxies()
     }
 
@@ -776,7 +816,8 @@ final class TunnelManager: ObservableObject {
             + (lastCommandOutcome ?? "命令（其他）：尚无记录") + "\n"
             + (lastRestDiagnostic ?? "REST 兜底：尚无记录") + "\n"
             + (lastStatsDiagnostic ?? "统计：尚无采样（连接后每秒采样一次）") + "\n"
-            + (lastTestDiagnostic ?? "测速：尚无记录")
+            + (lastTestDiagnostic ?? "测速：尚无记录") + "\n"
+            + (lastSelectDiagnostic ?? "选节点：尚无记录")
         if !isConnected {
             var parts: [String] = [diagnostics]
             if let lastFailureRecord {

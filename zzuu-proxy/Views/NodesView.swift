@@ -402,7 +402,8 @@ struct NodesView: View {
         }
         errorText = nil
         if let profile = store.selected {
-            store.selectNode(profileID: profile.id, group: group.name, node: member)
+            store.selectNode(profileID: profile.id, group: group.name, node: member,
+                             groups: effective.snapshot.groups)
         }
         if tunnel.isConnected {
             Task { await tunnel.select(group: group.name, node: member) }

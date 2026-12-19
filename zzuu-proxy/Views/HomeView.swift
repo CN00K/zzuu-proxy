@@ -8,6 +8,7 @@ struct HomeView: View {
     @EnvironmentObject private var tunnel: TunnelManager
     @EnvironmentObject private var settingsStore: SettingsStore
     @EnvironmentObject private var updateChecker: UpdateChecker
+    @EnvironmentObject private var announcements: AnnouncementService
     @Environment(\.colorScheme) private var scheme
     @State private var busy = false
     @State private var showQuickSwitch = false
@@ -20,7 +21,9 @@ struct HomeView: View {
             ScrollView {
                 VStack(spacing: 8) {
                     homeHeader
-                    if let update = updateChecker.available {
+                    // 公告弹窗优先，横幅在公告关闭后才显示，不打架
+                    if announcements.pending == nil,
+                       let update = updateChecker.available {
                         updateBanner(update)
                     }
                     pastelPanel
@@ -63,6 +66,22 @@ struct HomeView: View {
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
             }
+            .overlay {
+                if let announcement = announcements.pending {
+                    ZStack {
+                        Color.black.opacity(0.35)
+                            .ignoresSafeArea()
+                            .onTapGesture { announcements.dismissPending() }
+                        AnnouncementCard(announcement: announcement) {
+                            announcements.dismissPending()
+                        }
+                        .padding(.horizontal, 24)
+                        .transition(.scale(scale: 0.94).combined(with: .opacity))
+                    }
+                }
+            }
+            .animation(.spring(response: 0.38, dampingFraction: 0.86),
+                       value: announcements.pending?.id)
         }
     }
 
@@ -105,7 +124,7 @@ struct HomeView: View {
     // MARK: - 页眉（对齐定版预览）
 
     private var appVersion: String {
-        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.0.0"
+        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.1.0"
         return "V\(v)"
     }
 
@@ -749,7 +768,8 @@ struct QuickSwitchSheet: View {
                                     guard group.isSelectable else { return }
                                     if let profile = store.selected {
                                         store.selectNode(profileID: profile.id,
-                                                         group: group.name, node: member)
+                                                         group: group.name, node: member,
+                                                         groups: effective.snapshot.groups)
                                     }
                                     Task {
                                         if tunnel.isConnected {

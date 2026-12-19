@@ -57,8 +57,16 @@ final class SubscriptionStore: ObservableObject {
 
     // MARK: - 节点选择（未连接先存，连接后生效）
 
-    func selectNode(profileID: UUID, group: String, node: String) {
+    /// 记录选择；非内置节点同步扩散到所有含它的手动组（离线预选连接时一并应用）
+    func selectNode(profileID: UUID, group: String, node: String,
+                    groups: [ProxyGroup] = []) {
         selections[profileID.uuidString, default: [:]][group] = node
+        if !TunnelManager.isBuiltin(node) {
+            for proxyGroup in groups
+            where proxyGroup.isSelectable && proxyGroup.members.contains(node) {
+                selections[profileID.uuidString, default: [:]][proxyGroup.name] = node
+            }
+        }
         if let data = try? JSONEncoder().encode(selections) {
             UserDefaults.standard.set(data, forKey: "nodeSelections")
         }

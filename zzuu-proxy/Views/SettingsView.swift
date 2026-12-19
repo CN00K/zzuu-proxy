@@ -5,11 +5,13 @@ struct SettingsView: View {
     @EnvironmentObject private var settingsStore: SettingsStore
     @EnvironmentObject private var store: SubscriptionStore
     @EnvironmentObject private var updateChecker: UpdateChecker
+    @EnvironmentObject private var announcements: AnnouncementService
     @Environment(\.colorScheme) private var scheme
     @AppStorage("appearance") private var appearance = "system"
     @State private var notifyMessage: String?
     @State private var updateNote: String?
     @State private var checkingUpdate = false
+    @State private var showAnnouncement = false
 
     var body: some View {
         NavigationStack {
@@ -31,6 +33,18 @@ struct SettingsView: View {
             }
             .pageBackground()
             .navigationBarHidden(true)
+            .sheet(isPresented: $showAnnouncement) {
+                if let announcement = announcements.current {
+                    AnnouncementCard(announcement: announcement,
+                                     dismissText: "关闭") {
+                        showAnnouncement = false
+                    }
+                    .padding(20)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .pageBackground()
+                    .presentationDetents([.medium, .large])
+                }
+            }
         }
     }
 
@@ -246,7 +260,7 @@ struct SettingsView: View {
 
     private var appVersionText: String {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"]
-            as? String ?? "2.0.0"
+            as? String ?? "2.1.0"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
         return build.isEmpty ? version : "\(version) (\(build))"
     }
@@ -289,6 +303,30 @@ struct SettingsView: View {
                         }
                     }
                 }
+                Button {
+                    if announcements.current != nil { showAnnouncement = true }
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "megaphone")
+                            .foregroundStyle(Theme.foreground(scheme))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("公告")
+                                .font(.subheadline)
+                                .foregroundStyle(Theme.foreground(scheme))
+                            Text(verbatim: announcements.current?.title ?? "暂无公告")
+                                .font(.caption).foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        if announcements.current != nil {
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
                 HStack(spacing: 10) {
                     Image(systemName: "arrow.down.circle")
                         .foregroundStyle(Theme.foreground(scheme))
