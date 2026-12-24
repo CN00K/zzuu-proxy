@@ -15,6 +15,23 @@ struct HomeView: View {
     @State private var refreshing = false
     @State private var refreshNote: String?
     @State private var refreshSpin = false
+    @AppStorage("homeCardStyle") private var homeCardStyleRaw = HomeCardStyle.pastel.rawValue
+
+    private var cardStyle: HomeCardStyle {
+        HomeCardStyle(rawValue: homeCardStyleRaw) ?? .pastel
+    }
+    /// 卡内前景：极光夜幕浅深都深卡走纸白，其余跟随外观
+    private var panelFG: Color {
+        cardStyle.forcesLightForeground ? Theme.darkForeground : Theme.panelForeground(scheme)
+    }
+    private var panelAccent: Color {
+        cardStyle.forcesLightForeground ? Theme.sage : Theme.brandAccent(scheme)
+    }
+    private func panelBubbleColor(strong: Bool = false) -> Color {
+        cardStyle.forcesLightForeground
+            ? Color.white.opacity(strong ? 0.22 : 0.14)
+            : Theme.panelBubble(scheme, strong: strong)
+    }
 
     var body: some View {
         NavigationStack {
@@ -249,35 +266,36 @@ struct HomeView: View {
 
     private var pastelPanel: some View {
         ZStack(alignment: .topLeading) {
-            Pastel.gradient(scheme)
-            GridPaper(lineColor: Theme.panelForeground(scheme).opacity(0.14), spacing: 26)
-                .drawingGroup()
-            // 点阵世界地图：铺满右半、裁到右边缘，左淡不压节点名
-            DotMatrixGlobe(region: regionCoordinate)
+            // 背景四档可选（粉彩/水墨地球/等高线/极光夜幕），静态缓存不随速率重绘
+            HomeCardBackgroundView(style: cardStyle,
+                                   regionLon: regionCoordinate?.lon,
+                                   regionLat: regionCoordinate?.lat,
+                                   scheme: scheme)
+                .equatable()
                 .drawingGroup()
                 .allowsHitTesting(false)
             VStack(alignment: .leading, spacing: 9) {
                 HStack(spacing: 8) {
                     HStack(spacing: 6) {
                         Circle()
-                            .fill(tunnel.isConnected ? Color.green : Theme.brandAccent(scheme))
+                            .fill(tunnel.isConnected ? Color.green : panelAccent)
                             .frame(width: 8, height: 8)
                         Text(statusTitle).font(.subheadline.weight(.semibold))
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
-                    .background(Theme.panelBubble(scheme, strong: true), in: Capsule())
+                    .background(panelBubbleColor(strong: true), in: Capsule())
                     Text(protocolLabel)
                         .font(.caption2.monospaced())
                         .tracking(0.5)
-                        .foregroundStyle(Theme.panelForeground(scheme).opacity(0.75))
+                        .foregroundStyle(panelFG.opacity(0.75))
                         .lineLimit(1)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
-                        .background(Theme.panelBubble(scheme), in: Capsule())
+                        .background(panelBubbleColor(), in: Capsule())
                     Spacer()
                 }
-                .foregroundStyle(Theme.panelForeground(scheme))
+                .foregroundStyle(panelFG)
 
                 // 当前节点区：点按/长按快速切换
                 Button {
@@ -296,24 +314,24 @@ struct HomeView: View {
                             Spacer(minLength: 8)
                             Image(systemName: "arrow.up.right")
                                 .font(.caption.weight(.bold))
-                                .foregroundStyle(Theme.brandAccent(scheme))
+                                .foregroundStyle(panelAccent)
                                 .frame(width: 22, height: 22)
-                                .background(Theme.panelBubble(scheme, strong: true), in: Circle())
+                                .background(panelBubbleColor(strong: true), in: Circle())
                         }
                         HStack(spacing: 5) {
                             Image(systemName: "cellularbars")
                                 .font(.caption2)
-                                .foregroundStyle(Theme.brandAccent(scheme))
+                                .foregroundStyle(panelAccent)
                             Text(nodeSubtitle)
                                 .font(.subheadline.monospacedDigit())
                                 .lineLimit(1).minimumScaleFactor(0.8)
-                                .foregroundStyle(Theme.panelForeground(scheme).opacity(0.85))
+                                .foregroundStyle(panelFG.opacity(0.85))
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
-                                .background(Theme.panelBubble(scheme), in: Capsule())
+                                .background(panelBubbleColor(), in: Capsule())
                         }
                     }
-                    .foregroundStyle(Theme.panelForeground(scheme))
+                    .foregroundStyle(panelFG)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }
@@ -331,7 +349,10 @@ struct HomeView: View {
                     }
                     .padding(.horizontal, 8)
                 }
-                .buttonStyle(PaperCapsuleButtonStyle(primary: true, large: true))
+                .buttonStyle(PaperCapsuleButtonStyle(
+                    primary: true, large: true,
+                    fillOverride: cardStyle.forcesLightForeground ? Theme.paper : nil,
+                    textOverride: cardStyle.forcesLightForeground ? Theme.ink : nil))
                 .disabled(busy || store.selected == nil)
             }
             .padding(.horizontal, 18)
@@ -355,7 +376,7 @@ struct HomeView: View {
                             .multilineTextAlignment(.trailing)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 4)
-                            .background(Theme.panelBubble(scheme),
+                            .background(panelBubbleColor(),
                                         in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         Text("+")
                     }
@@ -363,7 +384,7 @@ struct HomeView: View {
             }
             .font(.caption2.monospaced())
             .tracking(1)
-            .foregroundStyle(Theme.panelForeground(scheme).opacity(0.65))
+            .foregroundStyle(panelFG.opacity(0.65))
             .padding(14)
             .allowsHitTesting(false)
         }

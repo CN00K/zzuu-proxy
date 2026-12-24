@@ -8,6 +8,7 @@ struct SettingsView: View {
     @EnvironmentObject private var announcements: AnnouncementService
     @Environment(\.colorScheme) private var scheme
     @AppStorage("appearance") private var appearance = "system"
+    @AppStorage("homeCardStyle") private var homeCardStyleRaw = HomeCardStyle.pastel.rawValue
     @State private var notifyMessage: String?
     @State private var updateNote: String?
     @State private var checkingUpdate = false
@@ -240,14 +241,68 @@ struct SettingsView: View {
 
     private var appearanceSection: some View {
         SettingsSection(label: "Appearance / 外观") {
-            HStack(spacing: 8) {
-                appearanceButton("跟随系统", value: "system")
-                appearanceButton("浅色", value: "light")
-                appearanceButton("深色", value: "dark")
-                Spacer()
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    appearanceButton("跟随系统", value: "system")
+                    appearanceButton("浅色", value: "light")
+                    appearanceButton("深色", value: "dark")
+                    Spacer()
+                }
+                .padding(16)
+                RowDivider()
+                VStack(alignment: .leading, spacing: 12) {
+                    SettingRow(icon: "rectangle.on.rectangle", title: "首页卡片",
+                               subtitle: "大卡背景，点选即时生效")
+                    HStack(spacing: 10) {
+                        ForEach(HomeCardStyle.allCases) { style in
+                            cardStyleThumbnail(style)
+                        }
+                    }
+                }
+                .padding(16)
             }
-            .padding(16)
         }
+    }
+
+    /// 背景缩略图：同一 Canvas 背景视图缩小渲染，不用图片素材
+    private func cardStyleThumbnail(_ style: HomeCardStyle) -> some View {
+        let selected = homeCardStyleRaw == style.rawValue
+        return Button {
+            homeCardStyleRaw = style.rawValue
+        } label: {
+            VStack(spacing: 6) {
+                HomeCardBackgroundView(style: style,
+                                       regionLon: 138, regionLat: 37,
+                                       scheme: scheme)
+                    .equatable()
+                    .drawingGroup()
+                    .frame(height: 54)
+                    .frame(maxWidth: .infinity)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(selected ? Theme.brandAccent(scheme)
+                                             : Theme.hairline(scheme),
+                                    lineWidth: selected ? 2 : 0.8))
+                    .overlay(alignment: .topTrailing) {
+                        if selected {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(Theme.brandAccent(scheme))
+                                .background(Circle().fill(Theme.card(scheme)))
+                                .padding(4)
+                        }
+                    }
+                Text(style.title)
+                    .font(.caption.weight(selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? Theme.foreground(scheme)
+                                              : Theme.secondaryText(scheme))
+                    .lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("首页卡片背景 \(style.title)")
     }
 
     private func appearanceButton(_ title: String, value: String) -> some View {

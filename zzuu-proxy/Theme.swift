@@ -160,6 +160,9 @@ struct PaperCapsuleButtonStyle: ButtonStyle {
     var primary = true
     var large = false
     var fillWidth = false
+    /// 卡片背景特殊前景（如极光夜幕白胶囊墨字）时覆盖填充/字色
+    var fillOverride: Color? = nil
+    var textOverride: Color? = nil
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -167,8 +170,10 @@ struct PaperCapsuleButtonStyle: ButtonStyle {
             .font(large ? .headline.weight(.medium) : .subheadline.weight(.medium))
             .padding(.horizontal, primary ? 21 : 12)
             .frame(minHeight: large ? 50 : 40)
-            .foregroundStyle(primary ? Theme.onActive(scheme) : Theme.foreground(scheme))
-            .background(primary ? Theme.activeFill(scheme) : Theme.secondaryFill(scheme),
+            .foregroundStyle(textOverride
+                ?? (primary ? Theme.onActive(scheme) : Theme.foreground(scheme)))
+            .background(fillOverride
+                ?? (primary ? Theme.activeFill(scheme) : Theme.secondaryFill(scheme)),
                         in: Capsule())
             .opacity(configuration.isPressed ? 0.74 : (isEnabled ? 1 : 0.4))
     }
@@ -211,6 +216,11 @@ struct DotMatrixGlobe: View {
     @Environment(\.colorScheme) private var scheme
     /// 地区代表坐标（经度, 纬度）；nil 时以亚洲为中心且不画定位点
     var region: (lon: Double, lat: Double)? = nil
+    /// 背景方案覆盖色（水墨/极光）；nil 时用默认粉彩配色
+    var dotColor: Color? = nil
+    var markerColor: Color? = nil
+    var haloColor: Color? = nil
+    var alphaScale: Double = 1
 
     private static let polygons: [[(Double, Double)]] = [
         [(-168,66),(-166,61),(-161,58),(-156,57),(-152,59),(-146,60),(-140,60),(-139,66),
@@ -327,9 +337,9 @@ struct DotMatrixGlobe: View {
             let cy = size.height * 0.46
             let radius = size.height * 0.60
             let dotR = min(max(radius / 95, 1.0), 1.7)
-            let dotColor = scheme == .dark
+            let dotColor = dotColor ?? (scheme == .dark
                 ? Color(red: 0.66, green: 0.78, blue: 0.64)
-                : Color(red: 0.16, green: 0.18, blue: 0.55)
+                : Color(red: 0.16, green: 0.18, blue: 0.55))
             func project(lon: Double, lat: Double) -> (CGPoint, Double) {
                 let lo = lon * .pi / 180
                 let la = lat * .pi / 180
@@ -348,7 +358,7 @@ struct DotMatrixGlobe: View {
                 // 左侧文字区淡出，球缘淡出，避免条纹感
                 let leftFade = min(max((point.x / size.width - 0.34) / 0.42, 0), 1)
                 let limbFade = min(max(cosc / 0.28, 0), 1)
-                let alpha = (0.05 + 0.50 * leftFade) * limbFade
+                let alpha = (0.05 + 0.50 * leftFade) * limbFade * alphaScale
                 guard alpha > 0.02 else { continue }
                 let rect = CGRect(x: point.x - dotR, y: point.y - dotR,
                                   width: dotR * 2, height: dotR * 2)
@@ -360,10 +370,11 @@ struct DotMatrixGlobe: View {
                 if cosc > 0.05 {
                     let halo = CGRect(x: point.x - 6, y: point.y - 6, width: 12, height: 12)
                     context.fill(Path(ellipseIn: halo),
-                                 with: .color((scheme == .dark ? Theme.darkBackground : Color.white).opacity(0.85)))
+                                 with: .color(haloColor
+                                     ?? (scheme == .dark ? Theme.darkBackground : Color.white).opacity(0.85)))
                     let core = CGRect(x: point.x - 4, y: point.y - 4, width: 8, height: 8)
                     context.fill(Path(ellipseIn: core),
-                                 with: .color(Theme.brandAccent(scheme)))
+                                 with: .color(markerColor ?? Theme.brandAccent(scheme)))
                 }
             }
         }
