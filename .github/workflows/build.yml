@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+  DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
   # 与 Clash-Client Dependencies.lock.json 固定提交一致
   KERNEL_REVISION: c00c820731bd5b39a1db77e064e0398fd0ff15fe
   ADAPTER_REVISION: 9ba5c2724b68c753d57496c1036f4dfb1587e482
@@ -21,7 +21,7 @@ env:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
