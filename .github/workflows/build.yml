@@ -89,7 +89,12 @@ jobs:
       - name: Generate project (xcodegen)
         run: |
           set -euo pipefail
-          brew install xcodegen
+          # brew 在 intel runner 上极慢，改官方 release 二进制直装
+          curl -fsSL -o /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.45.4/xcodegen.zip
+          unzip -q -o /tmp/xcodegen.zip -d /tmp/xcodegen-dist
+          sudo cp /tmp/xcodegen-dist/xcodegen/bin/xcodegen /usr/local/bin/xcodegen
+          sudo mkdir -p /usr/local/share/xcodegen
+          sudo cp -R /tmp/xcodegen-dist/xcodegen/share/xcodegen/. /usr/local/share/xcodegen/
           xcodegen generate 2>&1 | tee build-logs/03-xcodegen.log
           xcodebuild -list -project zzuu-proxy.xcodeproj | tee -a build-logs/03-xcodegen.log
 
