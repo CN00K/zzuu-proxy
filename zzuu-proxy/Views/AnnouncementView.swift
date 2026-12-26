@@ -45,7 +45,7 @@ struct AnnouncementCard: View {
                             Text(announcement.buttonText ?? "查看")
                             Image(systemName: "arrow.up.right")
                                 .font(.caption.weight(.bold))
-                                .foregroundStyle(Theme.brandAccent(scheme))
+                                .foregroundStyle(Theme.onActive(scheme))
                         }
                     }
                     .buttonStyle(PaperCapsuleButtonStyle(primary: true, large: true,

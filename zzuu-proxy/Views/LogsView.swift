@@ -26,7 +26,10 @@ struct LogsView: View {
                         MonoLabel(text: tunnel.isConnected ? "Kernel / 内核日志" : "Last Failure / 上次记录")
                         Spacer()
                         Button {
-                            UIPasteboard.general.string = logText
+                            UIPasteboard.general.setItems(
+                                [[UIPasteboard.typeAutomatic: logText]],
+                                options: [.localOnly: true,
+                                          .expirationDate: Date().addingTimeInterval(600)])
                             copied = true
                         } label: {
                             Label(copied ? "已复制" : "复制日志",

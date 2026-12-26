@@ -113,7 +113,7 @@ struct HomeView: View {
     /// 新版本横幅：点按跳 Release 页下载，右侧关闭后同一版本不再提示
     private func updateBanner(_ update: UpdateChecker.ReleaseInfo) -> some View {
         HStack(spacing: 10) {
-            Circle().fill(Theme.brandAccent(scheme)).frame(width: 7, height: 7)
+            Circle().fill(Theme.onActive(scheme)).frame(width: 7, height: 7)
             Link(destination: update.url) {
                 HStack(spacing: 6) {
                     Text(verbatim: "有新版本 \(update.display)，点此下载")
@@ -121,7 +121,7 @@ struct HomeView: View {
                         .lineLimit(1).minimumScaleFactor(0.8)
                     Image(systemName: "arrow.up.right")
                         .font(.caption.weight(.bold))
-                        .foregroundStyle(Theme.brandAccent(scheme))
+                        .foregroundStyle(Theme.onActive(scheme))
                 }
                 .foregroundStyle(Theme.onActive(scheme))
                 .contentShape(Rectangle())
@@ -541,7 +541,7 @@ struct HomeView: View {
             }
             .foregroundStyle(Theme.foreground(scheme))
             .lineLimit(1)
-            Sparkline(values: history).equatable()
+            Sparkline(values: history, scheme: scheme).equatable()
                 .frame(height: 22)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -591,7 +591,7 @@ struct HomeView: View {
                         Text(String(profile.name.prefix(1)))
                             .font(.headline.weight(.bold))
                             .foregroundStyle(Theme.onActive(scheme))
-                        Circle().fill(Theme.brandAccent(scheme))
+                        Circle().fill(Theme.onActive(scheme))
                             .frame(width: 7, height: 7)
                             .offset(x: 15, y: 15)
                     }
@@ -700,9 +700,11 @@ struct HomeView: View {
 
 /// 迷你折线（真实速率历史采样）
 struct Sparkline: View, Equatable {
-    static func == (lhs: Sparkline, rhs: Sparkline) -> Bool { lhs.values == rhs.values }
-    @Environment(\.colorScheme) private var scheme
+    static func == (lhs: Sparkline, rhs: Sparkline) -> Bool {
+        lhs.values == rhs.values && lhs.scheme == rhs.scheme
+    }
     let values: [Int64]
+    let scheme: ColorScheme
     var body: some View {
         Canvas { context, size in
             // 无流量：淡灰虚线基线，不画红橙实线冒充进度条

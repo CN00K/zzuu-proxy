@@ -38,12 +38,13 @@ struct ProxyProvider: TimelineProvider {
         let ownID = Bundle.main.bundleIdentifier ?? ""
         let appID = ownID.hasSuffix(".widget") ? String(ownID.dropLast(".widget".count)) : ownID
         let tunnelID = appID + ".tunnel"
-        let matched = managers.first(where: {
-            ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == tunnelID
-        }) ?? managers.first(where: {
-            ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier
-                == "me.zzuu.zzuu-proxy.tunnel"
-        }) ?? managers.first
+        let mine = managers.filter {
+            let pid = ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier
+            return pid == tunnelID || pid == "me.zzuu.zzuu-proxy.tunnel"
+        }
+        let matched = mine.first(where: {
+            [.connected, .connecting, .reasserting].contains($0.connection.status)
+        }) ?? mine.first
         guard let manager = matched else {
             return ProxyEntry(date: Date(), connected: false, connecting: false, profileName: nil)
         }

@@ -17,20 +17,25 @@ final class AnnouncementService: ObservableObject {
 
         var isEnabled: Bool { enabled ?? true }
         var linkURL: URL? {
-            guard let buttonURL, !buttonURL.isEmpty else { return nil }
-            return URL(string: buttonURL)
+            guard let buttonURL, !buttonURL.isEmpty,
+                  let url = URL(string: buttonURL),
+                  url.scheme == "https", url.host != nil else { return nil }
+            return url
         }
         var isExpired: Bool {
-            guard let expiresAt,
-                  let expiry = Self.dayFormatter.date(from: expiresAt)
-            else { return false }
+            guard let expiresAt else { return false }
+            // 解析失败按已过期处理，避免坏日期变永不过期
+            guard let expiry = Self.dayFormatter.date(from: expiresAt)
+            else { return true }
             // 过期日当天仍展示，次日失效
             return Date() > expiry.addingTimeInterval(24 * 3600)
         }
-        var isActive: Bool { isEnabled && !isExpired && !title.isEmpty }
+        var isActive: Bool { isEnabled && !isExpired && !title.isEmpty && title.count <= 200 && body.count <= 4000 }
 
         private static let dayFormatter: DateFormatter = {
             let f = DateFormatter()
+            f.locale = Locale(identifier: "en_US_POSIX")
+            f.calendar = Calendar(identifier: .gregorian)
             f.dateFormat = "yyyy-MM-dd"
             f.timeZone = TimeZone(identifier: "Asia/Shanghai")
             return f

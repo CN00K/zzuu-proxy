@@ -603,7 +603,8 @@ struct NodesView: View {
 
     private func handleScanned(_ code: String) {
         let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.hasPrefix("http") {
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
             linkText = trimmed
             addTab = 0
             Task { await importLink() }

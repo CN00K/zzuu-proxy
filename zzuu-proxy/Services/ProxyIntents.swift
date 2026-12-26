@@ -12,8 +12,10 @@ enum ProxyIntentRunner {
         let id: (NETunnelProviderManager) -> String? = {
             ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier
         }
-        return managers.first(where: { id($0) == tunnelBundleID })
-            ?? managers.first(where: { TunnelIdentifiers.matches(id($0)) })
+        let mine = managers.filter { TunnelIdentifiers.matches(id($0)) }
+        return mine.first(where: {
+            [.connected, .connecting, .reasserting].contains($0.connection.status)
+        }) ?? mine.first(where: { id($0) == tunnelBundleID }) ?? mine.first
     }
 
     static func isConnected() async -> Bool {
@@ -21,6 +23,14 @@ enum ProxyIntentRunner {
     }
 
     static func start() async throws -> String {
+        // 已连接/连接中不覆写配置，避免 secret/port 与运行中内核脱同步
+        if let existing = await manager(),
+           [.connected, .connecting, .reasserting].contains(existing.connection.status) {
+            return "代理已开启"
+        }
+        if await manager()?.connection.status == .disconnecting {
+            return "代理正在断开，稍后再试"
+        }
         let store = await MainActor.run { SubscriptionStore() }
         let settings = AppSettings.load()
         guard let profile = await MainActor.run(body: { store.selected }) else {
@@ -39,7 +49,8 @@ enum ProxyIntentRunner {
         proto.serverAddress = profile.name
         proto.providerConfiguration = [
             "configYAML": config,
-            "fallbackYAML": ConfigOverride.fallbackYAML(from: profile.configYAML),
+            "fallbackYAML": ConfigOverride.fallbackYAML(from: profile.configYAML,
+                options: .init(controllerPort: port, secret: secret, mode: mode, settings: settings)),
             "controllerPort": port,
             "secret": secret,
             "profileName": profile.name,
@@ -56,8 +67,24 @@ enum ProxyIntentRunner {
     }
 
     static func stop() async -> String {
-        await manager()?.connection.stopVPNTunnel()
+        guard let manager = await manager(),
+              manager.connection.status != .disconnected,
+              manager.connection.status != .invalid else {
+            return "代理未开启"
+        }
+        manager.connection.stopVPNTunnel()
         return "已关闭代理"
+    }
+
+    static func toggle() async throws -> String {
+        switch await manager()?.connection.status {
+        case .connected, .connecting, .reasserting:
+            return await stop()
+        case .disconnecting:
+            return "代理正在断开，稍后再试"
+        default:
+            return try await start()
+        }
     }
 }
 
@@ -87,10 +114,7 @@ struct ToggleProxyIntent: AppIntent {
     static var openAppWhenRun: Bool = false
 
     func perform() async throws -> some IntentResult & ReturnsValue<String> {
-        if await ProxyIntentRunner.isConnected() {
-            return .result(value: await ProxyIntentRunner.stop())
-        }
-        return .result(value: try await ProxyIntentRunner.start())
+        .result(value: try await ProxyIntentRunner.toggle())
     }
 }
 

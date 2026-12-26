@@ -70,6 +70,7 @@ final class UpdateChecker: ObservableObject {
                   let tag = root["tag_name"] as? String,
                   let html = root["html_url"] as? String,
                   let pageURL = URL(string: html),
+                  pageURL.scheme == "https", pageURL.host == "github.com",
                   let parsed = Self.parseTag(tag)
             else { return .failed("发布信息解析失败") }
             let info = ReleaseInfo(tag: tag, version: parsed.version,
@@ -118,6 +119,7 @@ final class UpdateChecker: ObservableObject {
             let y = i < b.count ? b[i] : 0
             if x != y { return x > y }
         }
-        return build > currentBuild
+        // 本地/非 CI 构建 build 异常小，只比版本号不比 build
+        return currentBuild > 1 && build > currentBuild
     }
 }

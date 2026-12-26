@@ -1,6 +1,7 @@
 import Foundation
 import NetworkExtension
 import Network
+import WidgetKit
 
 @MainActor
 final class TunnelManager: ObservableObject {
@@ -89,15 +90,32 @@ final class TunnelManager: ObservableObject {
             forName: .NEVPNStatusDidChange, object: nil, queue: .main
         ) { [weak self] note in
             guard let connection = note.object as? NEVPNConnection else { return }
-            Task { @MainActor in self?.handleStatus(connection.status) }
+            Task { @MainActor in
+                guard let self else { return }
+                // 只认自家 manager 的状态，其他 VPN/残留配置不驱动本 App
+                if let own = self.manager?.connection, connection !== own { return }
+                self.handleStatus(connection.status)
+            }
         }
         Task { await loadManager() }
     }
 
     // MARK: - 启停
 
+    /// 启动进行中闸：连点/并发 start 只放行一个，disconnecting 时不抢启
+    private var isStarting = false
+
     func start(subscription: Subscription, settings: AppSettings,
                selections: [String: String] = [:]) async {
+        guard !isStarting else { return }
+        switch status {
+        case .connecting, .connected, .reasserting, .disconnecting:
+            return
+        default:
+            break
+        }
+        isStarting = true
+        defer { isStarting = false }
         lastError = nil
         do {
             let manager = try await ensureManager()
@@ -123,7 +141,8 @@ final class TunnelManager: ObservableObject {
             proto.serverAddress = subscription.name
             proto.providerConfiguration = [
                 "configYAML": config,
-                "fallbackYAML": ConfigOverride.fallbackYAML(from: subscription.configYAML),
+                "fallbackYAML": ConfigOverride.fallbackYAML(from: subscription.configYAML,
+                    options: .init(controllerPort: port, secret: secret, mode: mode, settings: settings)),
                 "controllerPort": port,
                 "secret": secret,
                 "profileName": subscription.name,
@@ -276,6 +295,7 @@ final class TunnelManager: ObservableObject {
 
     private func handleStatus(_ newStatus: NEVPNStatus) {
         status = newStatus
+        WidgetCenter.shared.reloadAllTimelines()
         if newStatus == .connected {
             if connectedSince == nil { connectedSince = Date() }
             startPolling()
@@ -293,6 +313,9 @@ final class TunnelManager: ObservableObject {
             pollTask?.cancel()
             pollTask = nil
             if newStatus == .disconnected || newStatus == .invalid {
+                pendingSelections = [:]
+                exitIPGeneration += 1   // 作废在途出口查询，断开后不直连查 IP
+                exitIPText = nil
                 traffic = TrafficSnapshot()
                 uploadHistory = []
                 downloadHistory = []
@@ -472,23 +495,37 @@ final class TunnelManager: ObservableObject {
         if isConnected { Task { await refreshExitIP() } }
     }
 
+    /// 路径段编码：urlPathAllowed 不编码 /，组名/节点名含斜杠会拆段 404
+    nonisolated static func pathSegment(_ raw: String) -> String {
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "/")
+        return raw.addingPercentEncoding(withAllowedCharacters: allowed) ?? raw
+    }
+
     private func putSelect(group: String, node: String) async -> Bool {
-        let encoded = group.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? group
-        if await restWrite(path: "/proxies/\(encoded)", method: "PUT", body: ["name": node]) {
+        if await restWrite(path: "/proxies/\(Self.pathSegment(group))",
+                           method: "PUT", body: ["name": node]) {
             return true
         }
-        if await restWrite(path: "/proxies/\(encoded)", method: "PUT", body: ["name": node]) {
-            return true
-        }
-        return await sendCommand(["cmd": "select", "group": group, "name": node]) != nil
+        // provider 兜底必须解析 error 字段，回包非 nil 不等于成功（防假成功）
+        let root = await commandJSON(["cmd": "select", "group": group, "name": node])
+        return root != nil && root?["error"] == nil
     }
 
     func setMode(_ newMode: ProxyMode) async {
+        let oldMode = mode
         mode = newMode
         UserDefaults.standard.set(newMode.rawValue, forKey: "proxyMode")
         guard isConnected else { return }
-        if await !restWrite(path: "/configs", method: "PATCH", body: ["mode": newMode.rawValue]) {
-            _ = await sendCommand(["cmd": "setMode", "mode": newMode.rawValue])
+        if await restWrite(path: "/configs", method: "PATCH", body: ["mode": newMode.rawValue]) {
+            return
+        }
+        let root = await commandJSON(["cmd": "setMode", "mode": newMode.rawValue])
+        if root == nil || root?["error"] != nil {
+            // 下发失败回滚，不让界面与内核长期不一致
+            mode = oldMode
+            UserDefaults.standard.set(oldMode.rawValue, forKey: "proxyMode")
+            lastError = "模式切换失败，已保持\(oldMode.title)"
         }
     }
 
@@ -533,13 +570,14 @@ final class TunnelManager: ObservableObject {
 
     /// 内核单次探针：REST delay（带失败原因），控制器不可达时 provider 兜底
     private func probeKernelOnce(node: String, settings: AppSettings) async -> (Int?, String?) {
-        let encoded = node.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? node
-        let urlEncoded = settings.delayTestURL.addingPercentEncoding(
-            withAllowedCharacters: .urlQueryAllowed) ?? settings.delayTestURL
         let timeoutMs = max(5, settings.delayTimeoutSeconds) * 1000
         let (port, secret) = controllerEndpoint()
-        if port > 0, let url = URL(string:
-            "http://127.0.0.1:\(port)/proxies/\(encoded)/delay?url=\(urlEncoded)&timeout=\(timeoutMs)") {
+        var components = URLComponents()
+        components.scheme = "http"; components.host = "127.0.0.1"; components.port = port
+        components.percentEncodedPath = "/proxies/\(Self.pathSegment(node))/delay"
+        components.queryItems = [URLQueryItem(name: "url", value: settings.delayTestURL),
+                                 URLQueryItem(name: "timeout", value: "\(timeoutMs)")]
+        if port > 0, let url = components.url {
             var request = URLRequest(url: url, timeoutInterval: Double(timeoutMs) / 1000 + 2)
             if !secret.isEmpty {
                 request.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
@@ -566,6 +604,9 @@ final class TunnelManager: ObservableObject {
                                       "url": settings.delayTestURL], timeout: wait)
         if let delay = (root?["delay"] as? NSNumber)?.intValue, delay > 0 {
             return (delay, nil)
+        }
+        if let message = root?["error"] as? String {
+            return (nil, Self.classifyFailure(message))
         }
         return (nil, "超时")
     }
@@ -615,8 +656,16 @@ final class TunnelManager: ObservableObject {
                  endpoints: [String: LocalProxies.Endpoint],
                  settings: AppSettings,
                  onlyUntested: Bool = false) async {
-        var targets = names.filter { !$0.isEmpty && !InfoNode.isInfo($0) }
-        if onlyUntested { targets = targets.filter { delayRecords[$0] == nil } }
+        let groupNames = Set(proxies.groups.map(\.name))
+        var targets = names.filter {
+            !$0.isEmpty && !InfoNode.isInfo($0) && !Self.isBuiltin($0) && !groupNames.contains($0)
+        }
+        if onlyUntested {
+            targets = targets.filter {
+                guard let record = delayRecords[$0] else { return true }
+                return record.ms <= 0 || record.isStale
+            }
+        }
         guard !targets.isEmpty else {
             noteTestDiagnostic(onlyUntested ? "测速：当前组都测过了" : "测速：无可测节点")
             return
@@ -663,7 +712,9 @@ final class TunnelManager: ObservableObject {
         var expanded = selections
         for (_, node) in selections where !Self.isBuiltin(node) {
             for proxyGroup in proxies.groups
-            where proxyGroup.isSelectable && proxyGroup.members.contains(node) {
+            where proxyGroup.isSelectable && proxyGroup.members.contains(node)
+                && expanded[proxyGroup.name] == nil {
+                // 扩散不覆盖显式选择（某组选了 DIRECT 就保持 DIRECT）
                 expanded[proxyGroup.name] = node
             }
         }

@@ -25,6 +25,9 @@ enum ConfigOverride {
         "lan-allowed-ips", "lan-disallowed-ips",
         "geodata-mode", "geodata-loader", "geo-auto-update", "geo-update-interval", "geox-url",
         "ipv6", "find-process-mode", "unified-delay", "tcp-concurrent",
+        // 入站类：订阅/模板不得绕过 LAN 开关新开监听（审计高优先 #6）
+        "listeners", "external-doh-server", "ss-config", "tuic-server",
+        "tunnels", "inbound-tfo", "inbound-mptcp",
     ]
 
     // MARK: - 模板语法校验（基础：禁 tab、顶层行必须是 key: 或注释）
@@ -167,19 +170,59 @@ enum ConfigOverride {
         if minimalProblems.isEmpty {
             return (minimal, "覆写层：完整覆写自检失败[\(fullProblems.joined(separator: "；"))]，已降级极简覆写")
         }
-        return (clean, "覆写层：覆写自检均失败[完整:\(fullProblems.joined(separator: "；")) 极简:\(minimalProblems.joined(separator: "；"))]，回退订阅原文")
+        // 最后一层也不回原文：剥托管键后注入安全托管值（审计高优先 #1），
+        // 恶意/被劫持订阅不能借兜底开 LAN 无认证代理或外部 controller
+        let safe = fallbackYAML(from: clean, options: options)
+        return (safe, "覆写层：覆写自检均失败[完整:\(fullProblems.joined(separator: "；")) 极简:\(minimalProblems.joined(separator: "；"))]，已降级安全兜底（剥托管键+注入托管值）")
     }
 
-    /// 兜底配置：订阅原文净化版；无 tun 顶层键时尾部补一行 tun flow。
-    /// 扩展在覆写配置被内核拒绝（parse 错误）时自动重试这份。
-    static func fallbackYAML(from yaml: String) -> String {
-        var clean = sanitize(yaml)
-        let hasTun = parseBlocks(clean).contains { $0.key == "tun" }
-        if !hasTun {
-            if !clean.hasSuffix("\n") { clean += "\n" }
-            clean += "tun: {enable: true, stack: gvisor, auto-route: false, auto-detect-interface: false, dns-hijack: [any:53]}\n"
+    /// 兜底配置：订阅净化后剥掉全部托管键（allow-lan/mixed-port/
+    /// external-controller/listeners 等入站与控制面），再注入与完整覆写
+    /// 相同的安全托管值；订阅 dns 的 listen 改回环。扩展在覆写配置被
+    /// 内核拒绝时重试这份，兜底路不给订阅开 LAN 代理的机会。
+    static func fallbackYAML(from yaml: String, options: Options) -> String {
+        let clean = sanitize(yaml)
+        let blocks = parseBlocks(clean)
+        var out = managedHeader(options: options)
+        if !blocks.contains(where: { $0.key == "dns" }) {
+            out += dnsBlock(settings: options.settings, forceFakeIP: true)
         }
-        return clean
+        for block in blocks where !managedKeys.contains(block.key) {
+            out += block.key == "dns" ? loopbackDNSListen(block.lines) : block.lines
+        }
+        return out.joined(separator: "\n") + "\n"
+    }
+
+    /// 订阅 dns 的 listen 可能绑 0.0.0.0 开 LAN DNS，统一改回环
+    private static func loopbackDNSListen(_ lines: [String]) -> [String] {
+        lines.map { line in
+            line.trimmingCharacters(in: .whitespaces).hasPrefix("listen:")
+                ? "  listen: 127.0.0.1:1053" : line
+        }
+    }
+
+    /// 托管键头部：完整/极简覆写与安全兜底共用同一份安全值
+    private static func managedHeader(options: Options) -> [String] {
+        let settings = options.settings
+        return [
+            "mode: \(options.mode.rawValue)",
+            "log-level: \(settings.logLevel)",
+            "ipv6: \(settings.ipv6)",
+            "external-controller: 127.0.0.1:\(options.controllerPort)",
+            "secret: \"\(options.secret)\"",
+            "allow-lan: \(settings.lanEnabled)",
+            "mixed-port: \(settings.lanEnabled ? settings.lanPort : 0)",
+            "bind-address: \"*\"",
+            "find-process-mode: \(settings.processMatch ? "strict" : "off")",
+            "unified-delay: \(settings.unifiedDelay)",
+            "tcp-concurrent: \(settings.tcpConcurrent)",
+            "tun:",
+            "  enable: true",
+            "  stack: gvisor",
+            "  auto-route: false",
+            "  auto-detect-interface: false",
+            "  dns-hijack: [any:53]",
+        ]
     }
 
     static func apply(to yaml: String, options: Options) -> String {
@@ -226,26 +269,8 @@ enum ConfigOverride {
             ruleLines.append("  - MATCH,\(firstGroupName(in: subscriptionBlocks, template: templateBlocks) ?? "DIRECT")")
         }
 
-        // 头部托管键
-        var out: [String] = [
-            "mode: \(options.mode.rawValue)",
-            "log-level: \(settings.logLevel)",
-            "ipv6: \(settings.ipv6)",
-            "external-controller: 127.0.0.1:\(options.controllerPort)",
-            "secret: \"\(options.secret)\"",
-            "allow-lan: \(settings.lanEnabled)",
-            "mixed-port: \(settings.lanEnabled ? settings.lanPort : 0)",
-            "bind-address: \"*\"",
-            "find-process-mode: \(settings.processMatch ? "strict" : "off")",
-            "unified-delay: \(settings.unifiedDelay)",
-            "tcp-concurrent: \(settings.tcpConcurrent)",
-            "tun:",
-            "  enable: true",
-            "  stack: gvisor",
-            "  auto-route: false",
-            "  auto-detect-interface: false",
-            "  dns-hijack: [any:53]",
-        ]
+        // 头部托管键（与安全兜底同一份）
+        var out: [String] = managedHeader(options: options)
 
         // DNS：模板 > 设置模式 > 订阅原样；都没有时补 fake-ip（极简模式不注入，保留订阅 dns）
         let subscriptionHasDNS = subscriptionBlocks.contains { $0.key == "dns" }
@@ -286,7 +311,7 @@ enum ConfigOverride {
             if block.key == "rules" { continue }
             if !minimal && block.key == "dns" && settings.dnsMode != "off" { continue }
             if !minimal && block.key == "sniffer" { continue }   // 上面按开关/模板处理
-            out += block.lines
+            out += block.key == "dns" ? loopbackDNSListen(block.lines) : block.lines
         }
         // 模板块（rules 已单独合并）
         for block in templateBlocks where block.key != "rules" {

@@ -798,7 +798,8 @@ enum NodeLinkParser {
         if value.hasSuffix("ms") {
             milliseconds = Int(value.dropLast(2))
         } else if value.hasSuffix("s") {
-            if let seconds = Double(value.dropLast()) {
+            if let seconds = Double(value.dropLast()),
+               seconds.isFinite, seconds > 0, seconds <= 86_400 {
                 milliseconds = Int(seconds * 1000)
             } else {
                 milliseconds = nil
@@ -1148,9 +1149,14 @@ enum NodeLinkParser {
     private static func resolveName(fragment: String?, preferred: String?, server: String) -> String {
         let candidate = nonEmpty(fragment) ?? nonEmpty(preferred) ?? server
         let cleaned = String(candidate.map { character -> Character in
-            character.isNewline ? " " : character
+            (character.isNewline || character.unicodeScalars.contains {
+                CharacterSet.controlCharacters.contains($0)
+            }) ? " " : character
         }).trimmingCharacters(in: .whitespaces)
-        return cleaned.isEmpty ? server : cleaned
+        let name = cleaned.isEmpty ? server : cleaned
+        // 保留名与组名/内置项冲突，加后缀避开
+        return ["手动节点", "DIRECT", "REJECT", "无节点", "GLOBAL"].contains(name)
+            ? name + "·节点" : name
     }
 
     private static func parseBoolValue(_ raw: String, field: String) throws -> Bool {

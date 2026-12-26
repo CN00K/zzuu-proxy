@@ -7,7 +7,7 @@ final class SubscriptionStore: ObservableObject {
     @Published private(set) var manualNodes: [ManualNode] = []
     /// 未连接时选的节点（profileID -> 组名 -> 节点名），连接后下发内核
     @Published private(set) var selections: [String: [String: String]] = [:]
-    private var localCache: [UUID: (hash: Int, result: LocalProxies.Result)] = [:]
+    private var localCache: [UUID: (stamp: String, result: LocalProxies.Result)] = [:]
 
     @Published var selectedID: UUID? {
         didSet { UserDefaults.standard.set(selectedID?.uuidString, forKey: "selectedSubscriptionID") }
@@ -27,20 +27,64 @@ final class SubscriptionStore: ObservableObject {
                      configYAML: ManualConfig.yaml(nodes: manualNodes), kind: .manual)
     }
 
+    /// 凭据文件（订阅 token/节点密码）存 Application Support 并排除备份，
+    /// 不再明文放 Documents（文件共享/备份可见）。保护级别用
+    /// completeUntilFirstUserAuthentication：锁屏快捷指令（首次解锁后）
+    /// 能读，重启未解锁时读不到也不崩（返回空表）。
+    private static var storageDir: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory,
+                                            in: .userDomainMask)[0]
+        let dir = base.appendingPathComponent("zzuu-proxy", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        var mutableDir = dir
+        try? mutableDir.setResourceValues(values)
+        return dir
+    }
+
     private func fileURL(_ name: String) -> URL {
-        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        return dir.appendingPathComponent(name)
+        Self.storageDir.appendingPathComponent(name)
+    }
+
+    /// 存量迁移：旧 Documents 里的凭据文件（含 .corrupt 隔离件）搬到
+    /// Application Support 并上文件保护，旧位置不留明文副本
+    private static func migrateLegacyFiles() {
+        let legacy = FileManager.default.urls(for: .documentDirectory,
+                                              in: .userDomainMask)[0]
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: legacy.path)) ?? []
+        for name in names
+        where name.hasPrefix("subscriptions.json") || name.hasPrefix("manual-nodes.json") {
+            let from = legacy.appendingPathComponent(name)
+            let to = storageDir.appendingPathComponent(name)
+            if FileManager.default.fileExists(atPath: to.path) {
+                try? FileManager.default.removeItem(at: from)
+            } else {
+                try? FileManager.default.moveItem(at: from, to: to)
+            }
+            protect(to)
+        }
+    }
+
+    private static func protect(_ url: URL) {
+        try? FileManager.default.setAttributes(
+            [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+            ofItemAtPath: url.path)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        var mutable = url
+        try? mutable.setResourceValues(values)
+    }
+
+    private func writeProtected(_ data: Data, to url: URL) {
+        try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        Self.protect(url)
     }
 
     init() {
-        if let data = try? Data(contentsOf: fileURL("subscriptions.json")),
-           let list = try? JSONDecoder().decode([Subscription].self, from: data) {
-            subscriptions = list
-        }
-        if let data = try? Data(contentsOf: fileURL("manual-nodes.json")),
-           let list = try? JSONDecoder().decode([ManualNode].self, from: data) {
-            manualNodes = list
-        }
+        Self.migrateLegacyFiles()
+        subscriptions = Self.loadList(fileURL("subscriptions.json"))
+        manualNodes = Self.loadList(fileURL("manual-nodes.json"))
         if let raw = UserDefaults.standard.string(forKey: "selectedSubscriptionID") {
             selectedID = UUID(uuidString: raw)
         }
@@ -53,6 +97,16 @@ final class SubscriptionStore: ObservableObject {
            let saved = try? JSONDecoder().decode([String: [String: String]].self, from: data) {
             selections = saved
         }
+    }
+
+    /// 解码失败把原文件隔离保留（.corrupt），下次 persist 不销毁可恢复数据
+    private static func loadList<T: Decodable>(_ url: URL) -> [T] {
+        guard let data = try? Data(contentsOf: url) else { return [] }
+        if let list = try? JSONDecoder().decode([T].self, from: data) { return list }
+        let stamp = Int(Date().timeIntervalSince1970)
+        try? FileManager.default.moveItem(
+            at: url, to: url.appendingPathExtension("corrupt-\(stamp)"))
+        return []
     }
 
     // MARK: - 节点选择（未连接先存，连接后生效）
@@ -78,12 +132,13 @@ final class SubscriptionStore: ObservableObject {
 
     /// 本地解析当前配置的节点/组（带缓存）
     func localResult(for profile: Subscription) -> LocalProxies.Result {
-        let hash = profile.configYAML.hashValue
-        if let cached = localCache[profile.id], cached.hash == hash {
+        // 缓存键用字节数+更新时间，避免每次 body 对整份 YAML 哈希
+        let stamp = "\(profile.configYAML.utf8.count)-\(profile.updatedAt.timeIntervalSince1970)"
+        if let cached = localCache[profile.id], cached.stamp == stamp {
             return cached.result
         }
         let result = LocalProxies.parse(profile.configYAML)
-        localCache[profile.id] = (hash, result)
+        localCache[profile.id] = (stamp, result)
         return result
     }
 
@@ -119,13 +174,13 @@ final class SubscriptionStore: ObservableObject {
 
     private func persist() {
         if let data = try? JSONEncoder().encode(subscriptions) {
-            try? data.write(to: fileURL("subscriptions.json"), options: .atomic)
+            writeProtected(data, to: fileURL("subscriptions.json"))
         }
     }
 
     private func persistManual() {
         if let data = try? JSONEncoder().encode(manualNodes) {
-            try? data.write(to: fileURL("manual-nodes.json"), options: .atomic)
+            writeProtected(data, to: fileURL("manual-nodes.json"))
         }
     }
 
@@ -135,15 +190,16 @@ final class SubscriptionStore: ObservableObject {
     /// Clash 系 UA 才返回 Clash YAML + subscription-userinfo，自家 UA 会拿到
     /// base64 节点列表（那种也能认，见 normalizeSubscriptionContent）。
     @discardableResult
-    func importFromURL(_ urlString: String) async throws -> Subscription {
+    func importFromURL(_ urlString: String, preserveSelection: Bool = false) async throws -> Subscription {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: trimmed), url.scheme?.hasPrefix("http") == true else {
+        guard let url = URL(string: trimmed), ["http", "https"].contains(url.scheme ?? ""), url.host != nil else {
             throw StoreError.badURL
         }
         var request = URLRequest(url: url)
         request.setValue("clash-verge/v2.0.0", forHTTPHeaderField: "User-Agent")
         request.timeoutInterval = 30
         let (data, response) = try await URLSession.shared.data(for: request)
+        guard data.count <= 20 * 1024 * 1024 else { throw StoreError.notClashConfig }
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw StoreError.downloadFailed((response as? HTTPURLResponse)?.statusCode ?? -1)
         }
@@ -157,7 +213,7 @@ final class SubscriptionStore: ObservableObject {
         return upsert(Subscription(name: name, urlString: trimmed, configYAML: yaml,
                                    upload: info.upload, download: info.download,
                                    total: info.total, expire: info.expire,
-                                   kind: .subscription))
+                                   kind: .subscription), preserveSelection: preserveSelection)
     }
 
     func importFromFile(name: String, yaml: String) throws {
@@ -169,7 +225,7 @@ final class SubscriptionStore: ObservableObject {
 
     func refresh(_ sub: Subscription) async throws {
         guard let urlString = sub.urlString else { return }
-        let updated = try await importFromURL(urlString)
+        let updated = try await importFromURL(urlString, preserveSelection: true)
         // 旧名只是域名（旧版没取到文件名）时采用新名；用户改过的名字保留
         let host = URL(string: urlString)?.host
         if updated.name != sub.name, sub.name != host {
@@ -180,6 +236,13 @@ final class SubscriptionStore: ObservableObject {
     func delete(_ sub: Subscription) {
         subscriptions.removeAll(where: { $0.id == sub.id })
         if selectedID == sub.id { selectedID = subscriptions.first?.id }
+        selections[sub.id.uuidString] = nil
+        if let data = try? JSONEncoder().encode(selections) {
+            UserDefaults.standard.set(data, forKey: "nodeSelections")
+        }
+        localCache[sub.id] = nil
+        UNUserNotificationCenter.current().removePendingNotificationRequests(
+            withIdentifiers: ["expire-\(sub.id.uuidString)", "traffic-\(sub.id.uuidString)"])
         persist()
     }
 
@@ -212,13 +275,20 @@ final class SubscriptionStore: ObservableObject {
     }
 
     @discardableResult
-    private func upsert(_ sub: Subscription) -> Subscription {
+    private func upsert(_ sub: Subscription, preserveSelection: Bool = false) -> Subscription {
         if let idx = subscriptions.firstIndex(where: { $0.urlString != nil && $0.urlString == sub.urlString }) {
             var merged = sub
             merged.id = subscriptions[idx].id
             merged.autoUpdateHours = subscriptions[idx].autoUpdateHours
+            // 面板偶发不带 subscription-userinfo 时保留旧流量/到期，不清零
+            if merged.total == 0, subscriptions[idx].total > 0 {
+                merged.upload = subscriptions[idx].upload
+                merged.download = subscriptions[idx].download
+                merged.total = subscriptions[idx].total
+                merged.expire = subscriptions[idx].expire
+            }
             subscriptions[idx] = merged
-            selectedID = merged.id
+            if !preserveSelection { selectedID = merged.id }
             persist()
             return merged
         }
@@ -314,19 +384,26 @@ final class SubscriptionStore: ObservableObject {
         for sub in subscriptions {
             if let expire = sub.expireDate {
                 let fireDate = expire.addingTimeInterval(-3 * 24 * 3600)
-                if fireDate > Date() {
+                if expire > Date() {
+                    // 距到期已不足 3 天：近时提醒，不再永不提醒
+                    let effectiveFire = max(fireDate, Date().addingTimeInterval(60))
                     let content = UNMutableNotificationContent()
                     content.title = "订阅快到期"
                     content.body = "\(sub.name) 将于 \(Format.date(expire)) 到期"
                     let comps = Calendar.current.dateComponents(
-                        [.year, .month, .day, .hour, .minute], from: fireDate)
+                        [.year, .month, .day, .hour, .minute, .second], from: effectiveFire)
                     let request = UNNotificationRequest(
                         identifier: "expire-\(sub.id.uuidString)", content: content,
                         trigger: UNCalendarNotificationTrigger(dateMatching: comps, repeats: false))
                     try? await center.add(request)
                 }
             }
-            if sub.total > 0, Double(sub.remainingBytes) / Double(sub.total) < 0.1 {
+            // 流量不足 24 小时内同订阅只提醒一次，不每次打开都排
+            let trafficKey = "trafficNotified-\(sub.id.uuidString)"
+            let lastTraffic = UserDefaults.standard.double(forKey: trafficKey)
+            if sub.total > 0, Double(sub.remainingBytes) / Double(sub.total) < 0.1,
+               Date().timeIntervalSince1970 - lastTraffic > 24 * 3600 {
+                UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: trafficKey)
                 let content = UNMutableNotificationContent()
                 content.title = "订阅流量不足"
                 content.body = "\(sub.name) 剩余 \(Format.bytes(sub.remainingBytes))"

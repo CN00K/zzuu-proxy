@@ -55,7 +55,10 @@ struct Subscription: Codable, Identifiable, Equatable {
         autoUpdateHours = try c.decodeIfPresent(Int.self, forKey: .autoUpdateHours)
     }
 
-    var usedBytes: Int64 { upload + download }
+    var usedBytes: Int64 {
+        let (sum, overflow) = upload.addingReportingOverflow(download)
+        return overflow ? Int64.max : max(sum, 0)
+    }
     var remainingBytes: Int64 { total > 0 ? max(total - usedBytes, 0) : 0 }
     var expireDate: Date? { expire > 0 ? Date(timeIntervalSince1970: TimeInterval(expire)) : nil }
 }
@@ -69,12 +72,12 @@ enum SubscriptionUserInfo {
             let kv = part.split(separator: "=", maxSplits: 1)
             guard kv.count == 2 else { continue }
             let key = kv[0].trimmingCharacters(in: .whitespaces).lowercased()
-            let value = Int64(kv[1].trimmingCharacters(in: .whitespaces)) ?? 0
+            let value = max(Int64(kv[1].trimmingCharacters(in: .whitespaces)) ?? 0, 0)
             switch key {
             case "upload": result.0 = value
             case "download": result.1 = value
             case "total": result.2 = value
-            case "expire": result.3 = value
+            case "expire": result.3 = value > 10_000_000_000 ? value / 1000 : value
             default: break
             }
         }

@@ -66,9 +66,17 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         // hello 回而 stats 看门狗=内核 API 挂死，一击区分。
         let cmd = ExtensionCore.commandName(messageData)
         let limit = ExtensionCore.watchdogLimit(for: cmd)
+        // 全局并发上限：超限立即回 error 不排队，挂死的内核调用占着名额
+        // 直到真返回，看门狗回包不释放名额，线程池不会被堆积耗尽。
+        // 主 App 命令本就串行链发送，正常流量远低于上限。
+        guard core.acquireMessageSlot() else {
+            completionHandler?(core.busyReply(cmd: cmd))
+            return
+        }
         let gate = ReplyGate()
         let began = Date()
         DispatchQueue.global(qos: .userInitiated).async { [core] in
+            defer { core.releaseMessageSlot() }
             let reply = core.handleMessage(messageData)
             core.noteReply(cmd: cmd, elapsedMs: Int(Date().timeIntervalSince(began) * 1000))
             if gate.claim() { completionHandler?(reply) }
@@ -105,8 +113,36 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
     var processTag: String {
         "pid=\(Self.processID) boot=\(ISO8601DateFormatter().string(from: Self.processBoot))"
     }
+    // 共享状态锁：start/stop/消息/内核回调多线程读写同一批字段，
+    // 全部经 stateLock 存取（锁内只做读写，不调内核 API 防死锁）
+    private let stateLock = NSLock()
+    /// 启停/重载互斥（递归锁：start 内 openTun 回调同线程重入不死锁）
+    private let lifecycleLock = NSRecursiveLock()
+    private func locked<T>(_ body: () -> T) -> T {
+        stateLock.lock(); defer { stateLock.unlock() }; return body()
+    }
     /// 内核版本缓存（start 后写入）：hello 探活不直调内核 API
-    private var cachedCoreVersion = ""
+    private var _cachedCoreVersion = ""
+    private var cachedCoreVersion: String {
+        get { locked { _cachedCoreVersion } }
+        set { locked { _cachedCoreVersion = newValue } }
+    }
+    // provider 消息全局并发名额（上限 4）
+    private var messageSlotsInUse = 0
+    func acquireMessageSlot() -> Bool {
+        locked {
+            guard messageSlotsInUse < 4 else { return false }
+            messageSlotsInUse += 1
+            return true
+        }
+    }
+    func releaseMessageSlot() {
+        locked { messageSlotsInUse = max(0, messageSlotsInUse - 1) }
+    }
+    func busyReply(cmd: String) -> Data {
+        jsonObject(["error": "extension busy: too many concurrent \(cmd) messages",
+                    "cmd": cmd, "pid": NSNumber(value: Self.processID)])
+    }
     // 最近命令记录（诊断：handleAppMessage 最近命令/耗时/看门狗触发）
     private let cmdLock = NSLock()
     private var lastCmd = ""
@@ -114,22 +150,62 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
     private var lastWatchdogCmd = ""
     private var inFlightKernelCmds: Set<String> = []
 
-    weak var provider: PacketTunnelProvider?
-    var controllerPort = 0
-    var controllerSecret = ""
+    private weak var _provider: PacketTunnelProvider?
+    var provider: PacketTunnelProvider? {
+        get { locked { _provider } }
+        set { locked { _provider = newValue } }
+    }
+    private var _controllerPort = 0
+    var controllerPort: Int {
+        get { locked { _controllerPort } }
+        set { locked { _controllerPort = newValue } }
+    }
+    private var _controllerSecret = ""
+    var controllerSecret: String {
+        get { locked { _controllerSecret } }
+        set { locked { _controllerSecret = newValue } }
+    }
     /// 最近一次 openTun 实际写入系统的路由清单摘要（诊断核对用）
-    private(set) var lastRouteSummary = "尚无 openTun 记录"
-    var allowLan = false
-    /// 覆写配置被内核拒绝时的兜底（订阅原文净化版）
-    var fallbackYAML: String?
-    private(set) var service: ClashBoxService?
+    private var _lastRouteSummary = "尚无 openTun 记录"
+    var lastRouteSummary: String {
+        get { locked { _lastRouteSummary } }
+        set { locked { _lastRouteSummary = newValue } }
+    }
+    private var _allowLan = false
+    var allowLan: Bool {
+        get { locked { _allowLan } }
+        set { locked { _allowLan = newValue } }
+    }
+    /// 覆写配置被内核拒绝时的兜底（剥托管键的安全兜底）
+    private var _fallbackYAML: String?
+    var fallbackYAML: String? {
+        get { locked { _fallbackYAML } }
+        set { locked { _fallbackYAML = newValue } }
+    }
+    private var _service: ClashBoxService?
+    var service: ClashBoxService? {
+        get { locked { _service } }
+        set { locked { _service = newValue } }
+    }
     /// 扩展内并发测速器（worker 线程直调 ClashURLTest，结果主 App 轮询读）
     let sweep = URLTestSweep()
-    private var bridge: PacketFlowBridge?
+    private var _bridge: PacketFlowBridge?
+    private var bridge: PacketFlowBridge? {
+        get { locked { _bridge } }
+        set { locked { _bridge = newValue } }
+    }
     /// 长-lived packetFlow 读包装（与参照工程一致，整个扩展进程只建一个，
     /// 避免每次 openTun 新建包装导致 readPackets 完成回调互相顶替）
-    private var packetFlowReads: SharedPacketFlowReads?
-    private var interfaceListener: (any ClashInterfaceUpdateListenerProtocol)?
+    private var _packetFlowReads: SharedPacketFlowReads?
+    private var packetFlowReads: SharedPacketFlowReads? {
+        get { locked { _packetFlowReads } }
+        set { locked { _packetFlowReads = newValue } }
+    }
+    private var _interfaceListener: (any ClashInterfaceUpdateListenerProtocol)?
+    private var interfaceListener: (any ClashInterfaceUpdateListenerProtocol)? {
+        get { locked { _interfaceListener } }
+        set { locked { _interfaceListener = newValue } }
+    }
 
     // 物理路径快照（启动门 + 接口监视 + getInterfaces 共用）
     private let pathLock = NSLock()
@@ -148,12 +224,23 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
     /// ClashSetup 进程内只调一次（重连时扩展进程可能复用，重复 setup 内核可能报错）
     private static var didSetup = false
     /// ClashSetup 完成前禁止调任何内核全局 API（路径监视回调可能先到，Go 侧未初始化会崩）
-    private var coreSetupDone = false
+    private var _coreSetupDone = false
+    private var coreSetupDone: Bool {
+        get { locked { _coreSetupDone } }
+        set { locked { _coreSetupDone = newValue } }
+    }
     private static let setupLock = NSLock()
 
     // MARK: 启停
 
     func start(yaml: String) throws {
+        // 状态机 guard：已有 start/stop/reload 在跑时并发 start 直接拒绝，
+        // 不交错写 service/bridge（系统重连会再发 startTunnel）
+        guard lifecycleLock.try() else {
+            appendLog("start rejected: lifecycle busy")
+            throw CoreError.serviceUnavailable("隧道正在启停，稍后再试")
+        }
+        defer { lifecycleLock.unlock() }
         rotateStartupLogIfNeeded()
         appendLog("start begin yamlBytes=\(yaml.utf8.count) allowLan=\(allowLan)")
 
@@ -257,6 +344,7 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
                     "覆写配置被拒：\(error.localizedDescription)；订阅原文兜底也被拒：\(fallbackError.localizedDescription)")
             }
         }
+        fallbackYAML = nil   // 启动成功后释放第二份全文，省扩展内存
         applyRemoteControl()
         cachedCoreVersion = ClashVersion()
         appendLog("tunnel started core=\(cachedCoreVersion) status=\(self.service?.status() ?? "?") \(processTag)")
@@ -300,6 +388,9 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
     }
 
     func stop() {
+        // 与 start/reload 串行：等进行中的启动落定再关，最终态必为已停
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
         syncLog()
         try? service?.close()
         service = nil
@@ -372,7 +463,12 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
         }
         // 内核 JSON 类命令防堆积：上一条同类还没返回（疑似挂死）就立即回
         // error，不再新开线程进内核，避免扩展线程池被挂死调用耗尽
-        let kernelJSONCmds: Set<String> = ["stats", "traffic", "connections", "proxies", "logs", "status"]
+        // 同类单飞扩到全部碰内核的命令：urltest/reload/select 等上一条
+        // 没返回就不再新开（与主 App 超时对齐：看门狗 3/7/15s 均小于
+        // 主 App 等待 4/8+/16s，error 回包赶在主 App 放弃之前到）
+        let kernelJSONCmds: Set<String> = ["stats", "traffic", "connections", "proxies",
+                                           "logs", "status", "setMode", "select",
+                                           "urltest", "reload", "closeAll"]
         var guardedCmd: String?
         if kernelJSONCmds.contains(cmd) {
             cmdLock.lock()
@@ -473,6 +569,10 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
                 return jsonError("missing configYAML")
             }
             guard let service else { return jsonError("内核未运行") }
+            guard lifecycleLock.try() else {
+                return jsonError("隧道正在启停，稍后再试")
+            }
+            defer { lifecycleLock.unlock() }
             ClashSetAllowLanPermitted(allowLan)
             applyRemoteControl()
             let outcome = service.reloadClassified(yaml)
@@ -751,13 +851,14 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
     // MARK: 物理路径
 
     private func startPathMonitorIfNeeded() {
+        // 检查-创建-赋值同一把锁内，防并发双创建泄漏
         pathLock.lock()
-        let exists = pathMonitor != nil
-        pathLock.unlock()
-        guard !exists else { return }
+        guard pathMonitor == nil else { pathLock.unlock(); return }
         let monitor = ApplePhysicalPathMonitor(logHandler: { [weak self] line in
             self?.appendLog(line)
         })
+        pathMonitor = monitor
+        pathLock.unlock()
         monitor.updateHandler = { [weak self] snapshot in
             guard let self else { return }
             self.pathLock.lock()
@@ -767,9 +868,6 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
                 self.publish(snapshot, to: listener)
             }
         }
-        pathLock.lock()
-        pathMonitor = monitor
-        pathLock.unlock()
         monitor.start(queue: pathQueue)
     }
 
@@ -863,10 +961,13 @@ final class ExtensionCore: NSObject, ClashPlatformInterfaceProtocol {
         _ = try? logFileHandle?.seekToEnd()
     }
 
+    private static let logStampFormatter = ISO8601DateFormatter()
+
     func appendLog(_ line: String) {
-        let stamp = ISO8601DateFormatter().string(from: Date())
-        let entry = "[\(stamp)] \(line)"
         logLock.lock()
+        // formatter 复用（在锁内用，线程安全）；单行截断防刷屏撑爆
+        let stamp = Self.logStampFormatter.string(from: Date())
+        let entry = "[\(stamp)] \(String(line.prefix(2048)))"
         logLines.append(entry)
         if logLines.count > 1000 { logLines.removeFirst(logLines.count - 1000) }
         ensureLogFileHandleLocked()
