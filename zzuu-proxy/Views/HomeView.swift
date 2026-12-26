@@ -1,6 +1,63 @@
 import SwiftUI
 import NetworkExtension
 
+/// 首页可排布区块（学 FlClash 可定制仪表盘思路）：大卡固定在顶部
+/// （连接按钮是核心操作不参与排布），其余四块顺序/显隐可调，
+/// 设置-外观-首页排布里拖拽+开关，AppStorage 持久化，默认即原布局。
+enum HomeBlock: String, CaseIterable, Identifiable {
+    case rate
+    case exitIP
+    case mode
+    case profile
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .rate: return "速率与连接数"
+        case .exitIP: return "出口 IP"
+        case .mode: return "代理模式"
+        case .profile: return "当前订阅"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .rate: return "gauge.with.dots.needle.33percent"
+        case .exitIP: return "globe"
+        case .mode: return "arrow.triangle.branch"
+        case .profile: return "doc.text"
+        }
+    }
+
+    static let orderKey = "homeBlockOrder"
+    static let hiddenKey = "homeBlockHidden"
+    static var defaultOrderText: String {
+        allCases.map(\.rawValue).joined(separator: ",")
+    }
+
+    /// 解析持久化顺序：未知/重复项丢弃，缺失区块补到末尾（新版本加块不丢）
+    static func parseOrder(_ text: String) -> [HomeBlock] {
+        var result: [HomeBlock] = []
+        for raw in text.split(separator: ",") {
+            if let block = HomeBlock(rawValue: String(raw)),
+               !result.contains(block) {
+                result.append(block)
+            }
+        }
+        for block in allCases where !result.contains(block) {
+            result.append(block)
+        }
+        return result
+    }
+
+    static func parseHidden(_ text: String) -> Set<HomeBlock> {
+        Set(text.split(separator: ",").compactMap {
+            HomeBlock(rawValue: String($0))
+        })
+    }
+}
+
 /// 首页（定版预览）：粉彩面板（状态气泡+当前节点+延迟+黑胶囊连接按钮）、
 /// 速率卡、模式三胶囊、订阅卡。点当前节点区弹半屏快速切换。
 struct HomeView: View {
@@ -10,6 +67,7 @@ struct HomeView: View {
     @EnvironmentObject private var updateChecker: UpdateChecker
     @EnvironmentObject private var announcements: AnnouncementService
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accentSeed) private var seed
     @Environment(\.pageActive) private var pageActive
     @State private var busy = false
     @State private var showQuickSwitch = false
@@ -17,6 +75,13 @@ struct HomeView: View {
     @State private var refreshNote: String?
     @State private var refreshSpin = false
     @AppStorage("homeCardStyle") private var homeCardStyleRaw = HomeCardStyle.pastel.rawValue
+    @AppStorage(HomeBlock.orderKey) private var homeBlockOrderRaw = HomeBlock.defaultOrderText
+    @AppStorage(HomeBlock.hiddenKey) private var homeBlockHiddenRaw = ""
+
+    private var visibleBlocks: [HomeBlock] {
+        let hidden = HomeBlock.parseHidden(homeBlockHiddenRaw)
+        return HomeBlock.parseOrder(homeBlockOrderRaw).filter { !hidden.contains($0) }
+    }
 
     private var cardStyle: HomeCardStyle {
         HomeCardStyle(rawValue: homeCardStyleRaw) ?? .pastel
@@ -26,7 +91,7 @@ struct HomeView: View {
         cardStyle.forcesLightForeground ? Theme.darkForeground : Theme.panelForeground(scheme)
     }
     private var panelAccent: Color {
-        cardStyle.forcesLightForeground ? Theme.sage : Theme.brandAccent(scheme)
+        cardStyle.forcesLightForeground ? seed.accent(.dark) : Theme.brandAccent(scheme, seed)
     }
     private func panelBubbleColor(strong: Bool = false) -> Color {
         cardStyle.forcesLightForeground
@@ -45,10 +110,10 @@ struct HomeView: View {
                         updateBanner(update)
                     }
                     pastelPanel.staggerIn(0.03)
-                    rateCard.staggerIn(0.05)
-                    exitIPRow
-                    modeSection
-                    if let profile = store.selected { profileCard(profile) }
+                    // 可排布区块：顺序/显隐来自设置-首页排布，默认原布局
+                    ForEach(visibleBlocks) { block in
+                        homeBlockView(block)
+                    }
                     if let error = tunnel.lastError {
                         Text(error).font(.footnote).foregroundStyle(.red)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -110,10 +175,21 @@ struct HomeView: View {
     }
 
 
+    @ViewBuilder
+    private func homeBlockView(_ block: HomeBlock) -> some View {
+        switch block {
+        case .rate: rateCard.staggerIn(0.05)
+        case .exitIP: exitIPRow
+        case .mode: modeSection
+        case .profile:
+            if let profile = store.selected { profileCard(profile) }
+        }
+    }
+
     /// 新版本横幅：点按跳 Release 页下载，右侧关闭后同一版本不再提示
     private func updateBanner(_ update: UpdateChecker.ReleaseInfo) -> some View {
         HStack(spacing: 10) {
-            Circle().fill(Theme.onActive(scheme)).frame(width: 7, height: 7)
+            Circle().fill(Theme.onActive(scheme, seed)).frame(width: 7, height: 7)
             Link(destination: update.url) {
                 HStack(spacing: 6) {
                     Text(verbatim: "有新版本 \(update.display)，点此下载")
@@ -121,9 +197,9 @@ struct HomeView: View {
                         .lineLimit(1).minimumScaleFactor(0.8)
                     Image(systemName: "arrow.up.right")
                         .font(.caption.weight(.bold))
-                        .foregroundStyle(Theme.onActive(scheme))
+                        .foregroundStyle(Theme.onActive(scheme, seed))
                 }
-                .foregroundStyle(Theme.onActive(scheme))
+                .foregroundStyle(Theme.onActive(scheme, seed))
                 .contentShape(Rectangle())
             }
             Spacer(minLength: 4)
@@ -132,7 +208,7 @@ struct HomeView: View {
             } label: {
                 Image(systemName: "xmark")
                     .font(.caption.weight(.bold))
-                    .foregroundStyle(Theme.onActive(scheme).opacity(0.7))
+                    .foregroundStyle(Theme.onActive(scheme, seed).opacity(0.7))
                     .frame(width: 28, height: 28)
                     .contentShape(Rectangle())
             }
@@ -141,7 +217,7 @@ struct HomeView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
-        .background(Theme.activeFill(scheme),
+        .background(Theme.activeFill(scheme, seed),
                     in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
@@ -160,7 +236,7 @@ struct HomeView: View {
                     .foregroundStyle(Theme.foreground(scheme))
                 Text("01")
                     .font(.title3.monospaced().weight(.bold))
-                    .foregroundStyle(Theme.brandAccent(scheme))
+                    .foregroundStyle(Theme.brandAccent(scheme, seed))
                 Spacer()
                 Text(appVersion)
                     .font(.caption.monospaced()).tracking(1)
@@ -182,7 +258,7 @@ struct HomeView: View {
                 Spacer()
                 VStack(alignment: .trailing, spacing: 2) {
                     HStack(spacing: 5) {
-                        Circle().fill(tunnel.isConnected ? Theme.brandAccent(scheme) : Theme.secondaryText(scheme))
+                        Circle().fill(tunnel.isConnected ? Theme.brandAccent(scheme, seed) : Theme.secondaryText(scheme))
                             .frame(width: 6, height: 6)
                         Text(tunnel.isConnected ? "稳定运行中" : "未连接")
                             .font(.caption.weight(.semibold))
@@ -276,7 +352,7 @@ struct HomeView: View {
             HomeCardBackgroundView(style: cardStyle,
                                    regionLon: regionCoordinate?.lon,
                                    regionLat: regionCoordinate?.lat,
-                                   scheme: scheme)
+                                   scheme: scheme, seed: seed)
                 .equatable()
                 .drawingGroup()
                 .allowsHitTesting(false)
@@ -527,7 +603,7 @@ struct HomeView: View {
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Image(systemName: icon)
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.brandAccent(scheme))
+                    .foregroundStyle(Theme.brandAccent(scheme, seed))
                 Text(parts.first ?? value)
                     .font(.title2.weight(.bold).monospacedDigit())
                     .lineLimit(1).minimumScaleFactor(0.55)
@@ -541,7 +617,7 @@ struct HomeView: View {
             }
             .foregroundStyle(Theme.foreground(scheme))
             .lineLimit(1)
-            Sparkline(values: history, scheme: scheme).equatable()
+            Sparkline(values: history, scheme: scheme, seed: seed).equatable()
                 .frame(height: 22)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -564,10 +640,10 @@ struct HomeView: View {
                     .font(.headline.weight(.medium))
                     .frame(maxWidth: .infinity, minHeight: 46)
                     .foregroundStyle(tunnel.mode == mode
-                                     ? Theme.onActive(scheme)
+                                     ? Theme.onActive(scheme, seed)
                                      : Theme.foreground(scheme))
                     .background(tunnel.mode == mode
-                                ? Theme.activeFill(scheme) : Color.clear,
+                                ? Theme.activeFill(scheme, seed) : Color.clear,
                                 in: Capsule())
                 }
                 .buttonStyle(PaperPressButtonStyle())
@@ -586,18 +662,18 @@ struct HomeView: View {
                 HStack(alignment: .center, spacing: 12) {
                     ZStack {
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(Theme.activeFill(scheme))
+                            .fill(Theme.activeFill(scheme, seed))
                             .frame(width: 42, height: 42)
                         Text(String(profile.name.prefix(1)))
                             .font(.headline.weight(.bold))
-                            .foregroundStyle(Theme.onActive(scheme))
-                        Circle().fill(Theme.onActive(scheme))
+                            .foregroundStyle(Theme.onActive(scheme, seed))
+                        Circle().fill(Theme.onActive(scheme, seed))
                             .frame(width: 7, height: 7)
                             .offset(x: 15, y: 15)
                     }
                     Text(profile.name).font(.headline)
                         .foregroundStyle(Theme.foreground(scheme))
-                    Circle().fill(Theme.brandAccent(scheme)).frame(width: 7, height: 7)
+                    Circle().fill(Theme.brandAccent(scheme, seed)).frame(width: 7, height: 7)
                     Spacer()
                     if profile.urlString != nil {
                         Button {
@@ -632,7 +708,7 @@ struct HomeView: View {
                         ZStack(alignment: .leading) {
                             Capsule().fill(Theme.grouped(scheme))
                             Capsule()
-                                .fill(Theme.brandAccent(scheme))
+                                .fill(Theme.brandAccent(scheme, seed))
                                 .frame(width: geo.size.width * usedFraction(profile))
                         }
                     }
@@ -704,10 +780,11 @@ struct HomeView: View {
 /// 迷你折线（真实速率历史采样）
 struct Sparkline: View, Equatable {
     static func == (lhs: Sparkline, rhs: Sparkline) -> Bool {
-        lhs.values == rhs.values && lhs.scheme == rhs.scheme
+        lhs.values == rhs.values && lhs.scheme == rhs.scheme && lhs.seed == rhs.seed
     }
     let values: [Int64]
     let scheme: ColorScheme
+    var seed: AccentSeed = .redOrange
     var body: some View {
         Canvas { context, size in
             // 无流量：淡灰虚线基线，不画红橙实线冒充进度条
@@ -729,12 +806,12 @@ struct Sparkline: View, Equatable {
                 if index == 0 { path.move(to: CGPoint(x: x, y: y)) }
                 else { path.addLine(to: CGPoint(x: x, y: y)) }
             }
-            context.stroke(path, with: .color(Theme.brandAccent(scheme).opacity(0.85)), lineWidth: 1.4)
+            context.stroke(path, with: .color(Theme.brandAccent(scheme, seed).opacity(0.85)), lineWidth: 1.4)
             var fill = path
             fill.addLine(to: CGPoint(x: size.width, y: size.height))
             fill.addLine(to: CGPoint(x: 0, y: size.height))
             fill.closeSubpath()
-            context.fill(fill, with: .color(Theme.brandAccent(scheme).opacity(0.10)))
+            context.fill(fill, with: .color(Theme.brandAccent(scheme, seed).opacity(0.10)))
         }
     }
 }
@@ -746,6 +823,7 @@ struct QuickSwitchSheet: View {
     @EnvironmentObject private var tunnel: TunnelManager
     @EnvironmentObject private var settingsStore: SettingsStore
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accentSeed) private var seed
     @Environment(\.dismiss) private var dismiss
     @State private var search = ""
     @State private var selectedGroupName: String?
@@ -875,5 +953,94 @@ struct QuickSwitchSheet: View {
     private func filteredMembers(_ group: ProxyGroup) -> [String] {
         guard !search.isEmpty else { return group.members }
         return group.members.filter { $0.localizedCaseInsensitiveContains(search) }
+    }
+}
+
+
+/// 首页排布页（设置-外观）：拖拽排序 + 显隐开关，改动即时写
+/// AppStorage，首页立刻按新排布渲染；大卡固定不参与排布。
+struct HomeLayoutView: View {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accentSeed) private var seed
+    @AppStorage(HomeBlock.orderKey) private var orderRaw = HomeBlock.defaultOrderText
+    @AppStorage(HomeBlock.hiddenKey) private var hiddenRaw = ""
+    @State private var editing = false
+
+    private var blocks: [HomeBlock] { HomeBlock.parseOrder(orderRaw) }
+    private var hidden: Set<HomeBlock> { HomeBlock.parseHidden(hiddenRaw) }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 12) {
+                EditorialHeader(section: "HOME LAYOUT", title: "首页排布",
+                                subtitle: "长按拖拽排序，开关控制显隐；大卡固定在顶部")
+                HStack(spacing: 8) {
+                    Button(editing ? "完成" : "拖拽排序") {
+                        withAnimation { editing.toggle() }
+                    }
+                    .buttonStyle(PaperCapsuleButtonStyle(primary: editing, large: false))
+                    Button("恢复默认") {
+                        withAnimation {
+                            orderRaw = HomeBlock.defaultOrderText
+                            hiddenRaw = ""
+                        }
+                    }
+                    .buttonStyle(PaperCapsuleButtonStyle(primary: false, large: false))
+                    Spacer()
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 12)
+            .padding(.bottom, 12)
+            List {
+                ForEach(blocks) { block in
+                    HStack(spacing: 12) {
+                        Image(systemName: block.icon)
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(Theme.foreground(scheme))
+                            .frame(width: 32, height: 32)
+                            .background(Theme.grouped(scheme),
+                                        in: RoundedRectangle(cornerRadius: 9,
+                                                             style: .continuous))
+                        Text(block.title)
+                            .foregroundStyle(hidden.contains(block)
+                                             ? Theme.secondaryText(scheme)
+                                             : Theme.foreground(scheme))
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { !hidden.contains(block) },
+                            set: { visible in setVisible(block, visible) }))
+                            .labelsHidden()
+                            .tint(Theme.controlTint(scheme, seed))
+                    }
+                    .listRowBackground(Theme.card(scheme))
+                    .listRowSeparatorTint(Theme.hairline(scheme))
+                }
+                .onMove { source, destination in
+                    var reordered = blocks
+                    reordered.move(fromOffsets: source, toOffset: destination)
+                    orderRaw = reordered.map(\.rawValue).joined(separator: ",")
+                }
+            }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .environment(\.editMode, .constant(editing ? .active : .inactive))
+            Text("隐藏的区块只是不在首页显示，功能本身不受影响；全部隐藏时首页只剩大卡。")
+                .font(.footnote)
+                .foregroundStyle(Theme.secondaryText(scheme))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
+        }
+        .pageBackground()
+        .navigationTitle("首页排布")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func setVisible(_ block: HomeBlock, _ visible: Bool) {
+        var set = hidden
+        if visible { set.remove(block) } else { set.insert(block) }
+        hiddenRaw = HomeBlock.allCases.filter { set.contains($0) }
+            .map(\.rawValue).joined(separator: ",")
     }
 }

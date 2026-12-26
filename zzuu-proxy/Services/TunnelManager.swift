@@ -1092,6 +1092,10 @@ final class TunnelManager: ObservableObject {
                 destinationPort: str(meta, "destinationPort"),
                 network: str(meta, "network"),
                 type: str(meta, "type"),
+                sourceIP: str(meta, "sourceIP"),
+                sourcePort: str(meta, "sourcePort"),
+                sniffHost: str(meta, "sniffHost"),
+                dnsMode: str(meta, "dnsMode"),
                 chains: entry["chains"] as? [String] ?? [],
                 rule: str(entry, "rule"),
                 rulePayload: str(entry, "rulePayload"),
@@ -1115,6 +1119,31 @@ final class TunnelManager: ObservableObject {
     /// 关闭全部连接：DELETE /connections
     func closeAllConnections() async -> Bool {
         await restDelete(path: "/connections")
+    }
+
+    /// 内核最近日志行（连接详情 DNS 分段用）：复用 provider "logs" 命令，
+    /// 解析口径与 fetchLogs 一致；拿不到返回 nil，调用方如实空状态不编造。
+    func fetchKernelLogLines() async -> [String]? {
+        guard isConnected, let data = await sendCommand(["cmd": "logs"])
+        else { return nil }
+        if let list = try? JSONSerialization.jsonObject(with: data) as? [String] {
+            return list
+        }
+        if let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let list = root["logs"] as? [String] { return list }
+            if let list = root["logs"] as? [[String: Any]] {
+                return list.compactMap {
+                    $0["payload"] as? String ?? $0["message"] as? String
+                }
+            }
+            if let text = root["logs"] as? String {
+                return text.components(separatedBy: "\n")
+            }
+        }
+        if let text = String(data: data, encoding: .utf8), !text.isEmpty {
+            return text.components(separatedBy: "\n")
+        }
+        return nil
     }
 
     /// REST DELETE：与 restWrite 同一套 endpoint/secret，只差方法无 body

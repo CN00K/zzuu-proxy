@@ -7,8 +7,10 @@ struct SettingsView: View {
     @EnvironmentObject private var updateChecker: UpdateChecker
     @EnvironmentObject private var announcements: AnnouncementService
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accentSeed) private var seed
     @AppStorage("appearance") private var appearance = "system"
     @AppStorage("homeCardStyle") private var homeCardStyleRaw = HomeCardStyle.pastel.rawValue
+    @AppStorage("accentSeed") private var accentSeedRaw = AccentSeed.redOrange.rawValue
     @State private var notifyMessage: String?
     @State private var updateNote: String?
     @State private var checkingUpdate = false
@@ -73,7 +75,7 @@ struct SettingsView: View {
                 }
                 RowDivider()
                 navRow(icon: "checkmark.shield", title: "节点检测",
-                       subtitle: "流媒体 / AI 解锁") {
+                       subtitle: "流媒体 / AI 解锁 · 出口 IP 质量") {
                     UnlockCheckView()
                 }
                 RowDivider()
@@ -118,7 +120,7 @@ struct SettingsView: View {
                         }
                     }
                     .pickerStyle(.menu)
-                    .tint(Theme.controlTint(scheme))
+                    .tint(Theme.controlTint(scheme, seed))
                 }
                 .padding(16)
                 RowDivider()
@@ -140,7 +142,7 @@ struct SettingsView: View {
             Spacer()
             Toggle("", isOn: isOn)
                 .labelsHidden()
-                .tint(Theme.controlTint(scheme))
+                .tint(Theme.controlTint(scheme, seed))
         }
         .padding(16)
     }
@@ -205,7 +207,7 @@ struct SettingsView: View {
                         Text("每 3 天").tag(72)
                     }
                     .pickerStyle(.menu)
-                    .tint(Theme.controlTint(scheme))
+                    .tint(Theme.controlTint(scheme, seed))
                 }
                 .padding(16)
                 RowDivider()
@@ -231,7 +233,7 @@ struct SettingsView: View {
                             }
                         }))
                         .labelsHidden()
-                        .tint(Theme.controlTint(scheme))
+                        .tint(Theme.controlTint(scheme, seed))
                 }
                 .padding(16)
             }
@@ -272,8 +274,62 @@ struct SettingsView: View {
                     }
                 }
                 .padding(16)
+                RowDivider()
+                VStack(alignment: .leading, spacing: 12) {
+                    SettingRow(icon: "paintpalette", title: "强调色",
+                               subtitle: "全 App 点缀/选中色跟随，延迟与错误等语义色不变")
+                    HStack(spacing: 10) {
+                        ForEach(AccentSeed.allCases) { option in
+                            accentSeedSwatch(option)
+                        }
+                    }
+                }
+                .padding(16)
+                RowDivider()
+                navRow(icon: "rectangle.3.group", title: "首页排布",
+                       subtitle: "速率/出口/模式/订阅卡顺序与显隐") {
+                    HomeLayoutView()
+                }
             }
         }
+    }
+
+    /// 强调色色板：圆点左半浅色强调、右半深色强调，点选交叉淡入全 App
+    private func accentSeedSwatch(_ option: AccentSeed) -> some View {
+        let selected = accentSeedRaw == option.rawValue
+        return Button {
+            withAnimation(.easeInOut(duration: 0.35)) {
+                accentSeedRaw = option.rawValue
+            }
+        } label: {
+            VStack(spacing: 6) {
+                ZStack {
+                    Circle().fill(option.swatchLight)
+                    Circle().fill(option.swatchDark)
+                        .clipShape(HalfCircleShape())
+                    if selected {
+                        Image(systemName: "checkmark")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(Theme.paper)
+                            .shadow(color: .black.opacity(0.35), radius: 2)
+                    }
+                }
+                .frame(width: 40, height: 40)
+                .overlay(
+                    Circle().stroke(selected ? Theme.foreground(scheme)
+                                             : Theme.hairline(scheme),
+                                    lineWidth: selected ? 2 : 0.8))
+                Text(option.title)
+                    .font(.caption.weight(selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? Theme.foreground(scheme)
+                                              : Theme.secondaryText(scheme))
+                    .lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PaperPressButtonStyle())
+        .accessibilityLabel("强调色 \(option.title)")
     }
 
     /// 背景缩略图：同一 Canvas 背景视图缩小渲染，不用图片素材
@@ -285,7 +341,7 @@ struct SettingsView: View {
             VStack(spacing: 6) {
                 HomeCardBackgroundView(style: style,
                                        regionLon: 138, regionLat: 37,
-                                       scheme: scheme)
+                                       scheme: scheme, seed: seed)
                     .equatable()
                     .drawingGroup()
                     .frame(height: 54)
@@ -293,14 +349,14 @@ struct SettingsView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .stroke(selected ? Theme.brandAccent(scheme)
+                            .stroke(selected ? Theme.brandAccent(scheme, seed)
                                              : Theme.hairline(scheme),
                                     lineWidth: selected ? 2 : 0.8))
                     .overlay(alignment: .topTrailing) {
                         if selected {
                             Image(systemName: "checkmark.circle.fill")
                                 .font(.caption)
-                                .foregroundStyle(Theme.brandAccent(scheme))
+                                .foregroundStyle(Theme.brandAccent(scheme, seed))
                                 .background(Circle().fill(Theme.card(scheme)))
                                 .padding(4)
                         }
@@ -359,7 +415,7 @@ struct SettingsView: View {
                                 .font(.subheadline.monospaced())
                                 .lineLimit(1).minimumScaleFactor(0.8)
                         }
-                        .foregroundStyle(Theme.brandAccent(scheme))
+                        .foregroundStyle(Theme.brandAccent(scheme, seed))
                     }
                     .contextMenu {
                         Button {
@@ -409,7 +465,7 @@ struct SettingsView: View {
                     if let update = updateChecker.available {
                         Link("去下载", destination: update.url)
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Theme.brandAccent(scheme))
+                            .foregroundStyle(Theme.brandAccent(scheme, seed))
                     }
                     Button(checkingUpdate ? "检查中…" : "检查") {
                         checkingUpdate = true
@@ -446,7 +502,7 @@ struct SettingsView: View {
                             Spacer()
                             Image(systemName: "arrow.up.right")
                                 .font(.caption.weight(.bold))
-                                .foregroundStyle(Theme.brandAccent(scheme))
+                                .foregroundStyle(Theme.brandAccent(scheme, seed))
                         }
                         .contentShape(Rectangle())
                     }
@@ -461,5 +517,19 @@ struct SettingsView: View {
             }
             .padding(16)
         }
+    }
+}
+
+
+/// 右半圆裁切（强调色色板浅/深双色圆点用）
+struct HalfCircleShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.addArc(center: CGPoint(x: rect.midX, y: rect.midY),
+                    radius: rect.width / 2,
+                    startAngle: .degrees(-90), endAngle: .degrees(90),
+                    clockwise: false)
+        path.closeSubpath()
+        return path
     }
 }

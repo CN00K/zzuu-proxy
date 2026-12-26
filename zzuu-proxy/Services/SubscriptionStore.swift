@@ -303,6 +303,28 @@ final class SubscriptionStore: ObservableObject {
         persist()
     }
 
+    /// 配置卡拖拽排序：把 id 移到 targetID 所在位置，立即持久化。
+    /// 顺序只影响节点页卡片排列，不影响当前选中与连接。
+    func moveSubscription(id: UUID, to targetID: UUID) {
+        guard id != targetID,
+              let from = subscriptions.firstIndex(where: { $0.id == id }),
+              let to = subscriptions.firstIndex(where: { $0.id == targetID })
+        else { return }
+        let item = subscriptions.remove(at: from)
+        subscriptions.insert(item, at: to)
+        persist()
+    }
+
+    /// 配置卡左右移一格（拖拽的无障碍兜底）
+    func moveSubscription(id: UUID, by offset: Int) {
+        guard let from = subscriptions.firstIndex(where: { $0.id == id })
+        else { return }
+        let to = from + offset
+        guard subscriptions.indices.contains(to) else { return }
+        subscriptions.swapAt(from, to)
+        persist()
+    }
+
     func rename(id: UUID, to name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty,
@@ -407,7 +429,10 @@ final class SubscriptionStore: ObservableObject {
 
     /// 组装当前全部数据为备份载荷（含订阅 token/节点密码，敏感）
     func makeBackupPayload(settings: AppSettings, appearance: String?,
-                           homeCardStyle: String?, proxyMode: String?) -> BackupPayload {
+                           homeCardStyle: String?, proxyMode: String?,
+                           accentSeed: String? = nil,
+                           homeBlockOrder: String? = nil,
+                           homeBlockHidden: String? = nil) -> BackupPayload {
         var payload = BackupPayload()
         payload.exportedAt = Date()
         payload.appVersion = BackupService.appVersionText
@@ -419,6 +444,9 @@ final class SubscriptionStore: ObservableObject {
         payload.appearance = appearance
         payload.homeCardStyle = homeCardStyle
         payload.proxyMode = proxyMode
+        payload.accentSeed = accentSeed
+        payload.homeBlockOrder = homeBlockOrder
+        payload.homeBlockHidden = homeBlockHidden
         return payload
     }
 

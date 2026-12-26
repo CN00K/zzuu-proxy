@@ -59,6 +59,11 @@ struct ContentView: View {
     /// 指示器形变开关：切页瞬间拉长，落定回弹
     @State private var pillStretched = false
     @Namespace private var tabPill
+    /// 强调色种子（设置-外观可选，持久化；默认红橙=既有定版）
+    @AppStorage("accentSeed") private var accentSeedRaw = AccentSeed.redOrange.rawValue
+    private var accentSeed: AccentSeed {
+        AccentSeed(rawValue: accentSeedRaw) ?? .redOrange
+    }
 
     private let tabs: [(icon: String, title: String)] = [
         ("house", "首页"),
@@ -130,7 +135,7 @@ struct ContentView: View {
                             Text(tabs[index].title).font(.caption2)
                         }
                         .foregroundStyle(tab == index
-                                         ? Theme.onActive(scheme)
+                                         ? Theme.onActive(scheme, accentSeed)
                                          : Theme.foreground(scheme).opacity(0.65))
                         .animation(pageSpring, value: tab)
                         .frame(width: 76, height: 52)
@@ -138,7 +143,7 @@ struct ContentView: View {
                             if tab == index {
                                 // 原质感：实色胶囊（不用玻璃材质），只借滑动形变手感
                                 Capsule()
-                                    .fill(Theme.activeFill(scheme))
+                                    .fill(Theme.activeFill(scheme, accentSeed))
                                     .scaleEffect(x: pillStretched ? 1.12 : 1,
                                                  y: pillStretched ? 0.96 : 1)
                                     .matchedGeometryEffect(id: "tabPill", in: tabPill)
@@ -165,8 +170,11 @@ struct ContentView: View {
             }
         }
         .pageBackground()
+        .environment(\.accentSeed, accentSeed)
         // 外观切换时全树颜色交叉淡入（手动三档与系统深浅都走这里）
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: scheme)
+        // 换强调色种子同样交叉淡入，不硬切
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: accentSeedRaw)
         .onChange(of: scheme) { oldScheme, _ in
             guard !reduceMotion else { return }
             schemeFadeColor = Theme.background(oldScheme)
@@ -283,7 +291,7 @@ struct ContentView: View {
                                     subtitle: "这条深链没有被导入")
                     HStack(alignment: .top, spacing: 10) {
                         Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(Theme.brandAccent(scheme))
+                            .foregroundStyle(Theme.brandAccent(scheme, accentSeed))
                         Text(message)
                             .font(.subheadline)
                             .foregroundStyle(Theme.foreground(scheme))

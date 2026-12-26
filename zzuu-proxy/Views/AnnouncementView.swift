@@ -4,6 +4,7 @@ import SwiftUI
 /// 发丝线、大标题、正文、日期、底部双胶囊。
 struct AnnouncementCard: View {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accentSeed) private var seed
     let announcement: AnnouncementService.Announcement
     /// 左按钮文案（弹窗「稍后再说」/ 回看「关闭」）
     var dismissText = "稍后再说"
@@ -12,14 +13,14 @@ struct AnnouncementCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Circle().fill(Theme.brandAccent(scheme)).frame(width: 7, height: 7)
+                Circle().fill(Theme.brandAccent(scheme, seed)).frame(width: 7, height: 7)
                 Text("NOTICE / 公告")
                     .font(.caption.monospaced()).tracking(2)
                     .foregroundStyle(Theme.foreground(scheme))
                 Spacer()
                 Text("01")
                     .font(.title3.monospaced().weight(.bold))
-                    .foregroundStyle(Theme.brandAccent(scheme))
+                    .foregroundStyle(Theme.brandAccent(scheme, seed))
             }
             Rectangle().fill(Theme.foreground(scheme).opacity(0.85)).frame(height: 1)
             Text(announcement.title)
@@ -45,7 +46,7 @@ struct AnnouncementCard: View {
                             Text(announcement.buttonText ?? "查看")
                             Image(systemName: "arrow.up.right")
                                 .font(.caption.weight(.bold))
-                                .foregroundStyle(Theme.onActive(scheme))
+                                .foregroundStyle(Theme.onActive(scheme, seed))
                         }
                     }
                     .buttonStyle(PaperCapsuleButtonStyle(primary: true, large: true,

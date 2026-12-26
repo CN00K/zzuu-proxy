@@ -10,8 +10,12 @@ struct BackupView: View {
     @EnvironmentObject private var settingsStore: SettingsStore
     @EnvironmentObject private var tunnel: TunnelManager
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accentSeed) private var seed
     @AppStorage("appearance") private var appearance = "system"
     @AppStorage("homeCardStyle") private var homeCardStyleRaw = HomeCardStyle.pastel.rawValue
+    @AppStorage("accentSeed") private var accentSeedRaw = AccentSeed.redOrange.rawValue
+    @AppStorage(HomeBlock.orderKey) private var homeBlockOrderRaw = HomeBlock.defaultOrderText
+    @AppStorage(HomeBlock.hiddenKey) private var homeBlockHiddenRaw = 
 
     @State private var showExportConfirm = false
     @State private var exportItem: ExportItem?
@@ -95,7 +99,7 @@ struct BackupView: View {
         PaperCard(radius: 18) {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "lock.shield")
-                    .foregroundStyle(Theme.brandAccent(scheme))
+                    .foregroundStyle(Theme.brandAccent(scheme, seed))
                 VStack(alignment: .leading, spacing: 4) {
                     Text("备份含敏感信息")
                         .font(.subheadline.weight(.semibold))
@@ -218,7 +222,7 @@ struct BackupView: View {
                             HStack(alignment: .firstTextBaseline, spacing: 8) {
                                 Image(systemName: "exclamationmark.triangle.fill")
                                     .font(.caption)
-                                    .foregroundStyle(Theme.brandAccent(scheme))
+                                    .foregroundStyle(Theme.brandAccent(scheme, seed))
                                 Text(verbatim: warning)
                                     .font(.footnote)
                                     .foregroundStyle(Theme.foreground(scheme))
@@ -275,7 +279,10 @@ struct BackupView: View {
         store.makeBackupPayload(settings: settingsStore.settings,
                                 appearance: appearance,
                                 homeCardStyle: homeCardStyleRaw,
-                                proxyMode: tunnel.mode.rawValue)
+                                proxyMode: tunnel.mode.rawValue,
+                                accentSeed: accentSeedRaw,
+                                homeBlockOrder: homeBlockOrderRaw,
+                                homeBlockHidden: homeBlockHiddenRaw)
     }
 
     private func exportBackup() {
@@ -341,6 +348,19 @@ struct BackupView: View {
             }
             if let modeRaw = payload.proxyMode, let mode = ProxyMode(rawValue: modeRaw) {
                 tunnel.applyRestoredMode(mode)
+            }
+            if let seedRaw = payload.accentSeed,
+               AccentSeed(rawValue: seedRaw) != nil {
+                accentSeedRaw = seedRaw
+            }
+            if let order = payload.homeBlockOrder {
+                homeBlockOrderRaw = HomeBlock.parseOrder(order)
+                    .map(\.rawValue).joined(separator: ",")
+            }
+            if let hidden = payload.homeBlockHidden {
+                homeBlockHiddenRaw = HomeBlock.allCases
+                    .filter { HomeBlock.parseHidden(hidden).contains($0) }
+                    .map(\.rawValue).joined(separator: ",")
             }
             snapshot = BackupService.preRestoreSnapshot()
             previewItem = nil

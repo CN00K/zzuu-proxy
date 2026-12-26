@@ -1,5 +1,88 @@
 import SwiftUI
 
+/// 强调色种子（学 prism_ui 单种子生成整套主题的思路，只学规格不拷代码）：
+/// 一颗种子派生强调/填充/控件三组 token，深浅各一套、纸感色系。
+/// 默认红橙与既有定版逐值一致（浅红橙点缀+墨填充，深鼠尾草）；
+/// 其余种子浅色强调对纸底对比度 ≥5.5、深色对墨绿黑底 ≥9，
+/// 填充上的字对比度 ≥6.7。语义色（延迟绿黄红/错误红）不跟随种子。
+enum AccentSeed: String, CaseIterable, Identifiable {
+    case redOrange
+    case sage
+    case indigo
+    case ochre
+    case ink
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .redOrange: return "红橙"
+        case .sage: return "鼠尾草"
+        case .indigo: return "靛蓝"
+        case .ochre: return "赭石"
+        case .ink: return "墨"
+        }
+    }
+
+    private static func hex(_ value: UInt32) -> Color {
+        Color(red: Double((value >> 16) & 0xFF) / 255,
+              green: Double((value >> 8) & 0xFF) / 255,
+              blue: Double(value & 0xFF) / 255)
+    }
+
+    /// 小面积强调：编号、圆点、箭头、选中描边、折线
+    func accent(_ scheme: ColorScheme) -> Color {
+        switch (self, scheme) {
+        case (.redOrange, .light): return Theme.accentRed
+        case (.redOrange, .dark): return Theme.sage
+        case (.sage, .light): return Self.hex(0x4A6B45)
+        case (.sage, .dark): return Theme.sage
+        case (.indigo, .light): return Self.hex(0x3B4A8C)
+        case (.indigo, .dark): return Self.hex(0xA8B4E8)
+        case (.ochre, .light): return Self.hex(0x8A5A14)
+        case (.ochre, .dark): return Self.hex(0xE0B36A)
+        case (.ink, .light): return Theme.ink
+        case (.ink, .dark): return Theme.darkForeground
+        @unknown default: return Theme.accentRed
+        }
+    }
+
+    /// 选中/主按钮填充（胶囊、模式、tab 指示器、配置卡）
+    func fill(_ scheme: ColorScheme) -> Color {
+        switch (self, scheme) {
+        case (.redOrange, .light), (.ink, .light): return Theme.ink
+        case (.redOrange, .dark), (.sage, .dark): return Theme.sage
+        case (.sage, .light): return Self.hex(0x3E5C3A)
+        case (.indigo, .light): return Self.hex(0x2E3A6E)
+        case (.indigo, .dark): return Self.hex(0xA8B4E8)
+        case (.ochre, .light): return Self.hex(0x7A4E10)
+        case (.ochre, .dark): return Self.hex(0xE0B36A)
+        case (.ink, .dark): return Theme.darkForeground
+        @unknown default: return Theme.ink
+        }
+    }
+
+    /// fill 上的字：浅色纸白，深色墨绿黑
+    func onFill(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Theme.darkBackground : Theme.paper
+    }
+
+    /// 设置页色板圆点（浅/深各一颗）
+    var swatchLight: Color { accent(.light) }
+    var swatchDark: Color { accent(.dark) }
+}
+
+private struct AccentSeedKey: EnvironmentKey {
+    static let defaultValue = AccentSeed.redOrange
+}
+
+extension EnvironmentValues {
+    var accentSeed: AccentSeed {
+        get { self[AccentSeedKey.self] }
+        set { self[AccentSeedKey.self] = newValue }
+    }
+}
+
 /// 纸感编辑风（2026-12-19 老大定，风格参照 challmy/Sharkode，只学规范不拷代码素材）：
 /// 浅色纸白 #F8F7F3 底、墨 #1B1B1B 字、红橙 #FF5229 小面积点缀；
 /// 深色走纸感墨色：深墨绿黑底、纸白字、卡片深一号、墨绿强调转浅鼠尾草，
@@ -36,24 +119,24 @@ enum Theme {
         foreground(scheme).opacity(scheme == .dark ? 0.62 : 0.55)
     }
 
-    /// 品牌强调：浅色红橙，深色浅鼠尾草（图表同色系）。
-    static func brandAccent(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? sage : accentRed
+    /// 品牌强调：跟随强调色种子（默认浅色红橙、深色浅鼠尾草，图表同色系）。
+    static func brandAccent(_ scheme: ColorScheme, _ seed: AccentSeed) -> Color {
+        seed.accent(scheme)
     }
 
-    /// 选中/主按钮填充：浅色墨底，深色鼠尾草底。
-    static func activeFill(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? sage : ink
+    /// 选中/主按钮填充：跟随种子（默认浅色墨底、深色鼠尾草底）。
+    static func activeFill(_ scheme: ColorScheme, _ seed: AccentSeed) -> Color {
+        seed.fill(scheme)
     }
 
     /// activeFill 上的字：浅色纸白，深色墨绿黑。
-    static func onActive(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? darkBackground : paper
+    static func onActive(_ scheme: ColorScheme, _ seed: AccentSeed) -> Color {
+        seed.onFill(scheme)
     }
 
-    /// 开关等控件 tint：浅色墨，深色鼠尾草。
-    static func controlTint(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? sage : ink
+    /// 开关等控件 tint：跟随种子填充色（默认浅色墨、深色鼠尾草）。
+    static func controlTint(_ scheme: ColorScheme, _ seed: AccentSeed) -> Color {
+        seed.fill(scheme)
     }
 
     /// 白卡：浅色纯白，深色深一号墨绿黑。
@@ -101,6 +184,7 @@ enum Theme {
 /// 顶部等宽大写标签「ZZUU-PROXY / HOME」+ 右侧红橙编号 + 发丝线 + 大号粗体中文标题。
 struct EditorialHeader: View {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accentSeed) private var seed
     let section: String
     var number: String? = nil
     let title: String
@@ -118,9 +202,9 @@ struct EditorialHeader: View {
                     Text(number)
                         .font(.caption.monospaced().weight(.semibold))
                         .tracking(2)
-                        .foregroundStyle(Theme.brandAccent(scheme))
+                        .foregroundStyle(Theme.brandAccent(scheme, seed))
                 } else {
-                    Circle().fill(Theme.brandAccent(scheme)).frame(width: 6, height: 6)
+                    Circle().fill(Theme.brandAccent(scheme, seed)).frame(width: 6, height: 6)
                 }
             }
             Rectangle()
@@ -142,6 +226,7 @@ struct EditorialHeader: View {
 /// 等宽大写小标签（分组头等）。
 struct MonoLabel: View {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accentSeed) private var seed
     let text: String
     var body: some View {
         Text(text.uppercased())
@@ -161,6 +246,7 @@ struct PaperPressButtonStyle: ButtonStyle {
     var scale: CGFloat = 0.97
     var highlight = false
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accentSeed) private var seed
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
@@ -185,6 +271,7 @@ struct PaperPressButtonStyle: ButtonStyle {
 /// 按下缩放 0.97 + opacity 0.82（与 PaperPress 同规格），禁用 0.4。
 struct PaperCapsuleButtonStyle: ButtonStyle {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accentSeed) private var seed
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var primary = true
@@ -201,9 +288,9 @@ struct PaperCapsuleButtonStyle: ButtonStyle {
             .padding(.horizontal, primary ? 21 : 12)
             .frame(minHeight: large ? 50 : 40)
             .foregroundStyle(textOverride
-                ?? (primary ? Theme.onActive(scheme) : Theme.foreground(scheme)))
+                ?? (primary ? Theme.onActive(scheme, seed) : Theme.foreground(scheme)))
             .background(fillOverride
-                ?? (primary ? Theme.activeFill(scheme) : Theme.secondaryFill(scheme)),
+                ?? (primary ? Theme.activeFill(scheme, seed) : Theme.secondaryFill(scheme)),
                         in: Capsule())
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
             .opacity(configuration.isPressed ? 0.82 : (isEnabled ? 1 : 0.4))
@@ -219,6 +306,7 @@ struct PaperCapsuleButtonStyle: ButtonStyle {
 /// 减弱动态效果时静止。只占位示意结构，不编造数据。
 struct PaperSkeletonBar: View {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accentSeed) private var seed
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var width: CGFloat? = nil
     var height: CGFloat = 12
@@ -243,6 +331,7 @@ struct PaperSkeletonBar: View {
 /// 连接后内核快照未回来、订阅导入下载中时占位。
 struct NodeListSkeleton: View {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accentSeed) private var seed
     var rows = 5
 
     var body: some View {
@@ -307,6 +396,7 @@ struct ConnectionListSkeleton: View {
 /// 白卡：连续圆角、发丝描边、极轻阴影。
 struct PaperCard<Content: View>: View {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accentSeed) private var seed
     var radius: CGFloat = 20
     var padding: CGFloat = 16
     @ViewBuilder var content: Content
@@ -337,6 +427,7 @@ struct GlassCard<Content: View>: View {
 /// 红橙定位点按地区代表坐标投影落在地图上。
 struct DotMatrixGlobe: View {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accentSeed) private var seed
     /// 地区代表坐标（经度, 纬度）；nil 时以亚洲为中心且不画定位点
     var region: (lon: Double, lat: Double)? = nil
     /// 背景方案覆盖色（水墨/极光）；nil 时用默认粉彩配色
@@ -497,7 +588,7 @@ struct DotMatrixGlobe: View {
                                      ?? (scheme == .dark ? Theme.darkBackground : Color.white).opacity(0.85)))
                     let core = CGRect(x: point.x - 4, y: point.y - 4, width: 8, height: 8)
                     context.fill(Path(ellipseIn: core),
-                                 with: .color(markerColor ?? Theme.brandAccent(scheme)))
+                                 with: .color(markerColor ?? Theme.brandAccent(scheme, seed)))
                 }
             }
         }
@@ -553,6 +644,7 @@ enum Pastel {
 
 struct PageBackground: ViewModifier {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accentSeed) private var seed
     func body(content: Content) -> some View {
         content.background(Theme.background(scheme).ignoresSafeArea())
     }

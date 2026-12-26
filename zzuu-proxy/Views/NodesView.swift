@@ -8,6 +8,7 @@ struct NodesView: View {
     @EnvironmentObject private var tunnel: TunnelManager
     @EnvironmentObject private var settingsStore: SettingsStore
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accentSeed) private var seed
 
     @State private var showAdd = false
     @State private var addTab = 0
@@ -156,22 +157,22 @@ struct NodesView: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 5) {
                 if active {
-                    Circle().fill(Theme.brandAccent(scheme)).frame(width: 6, height: 6)
+                    Circle().fill(Theme.brandAccent(scheme, seed)).frame(width: 6, height: 6)
                 }
                 Text(typeText)
                     .font(.caption2.monospaced())
                     .tracking(1)
-                    .foregroundStyle(active ? Theme.onActive(scheme).opacity(0.65) : Theme.secondaryText(scheme))
+                    .foregroundStyle(active ? Theme.onActive(scheme, seed).opacity(0.65) : Theme.secondaryText(scheme))
             }
             Text(name)
                 .font(.headline)
                 .lineLimit(1)
-                .foregroundStyle(active ? Theme.onActive(scheme) : Theme.foreground(scheme))
+                .foregroundStyle(active ? Theme.onActive(scheme, seed) : Theme.foreground(scheme))
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .frame(minWidth: 104, alignment: .leading)
-        .background(active ? Theme.activeFill(scheme) : Theme.card(scheme),
+        .background(active ? Theme.activeFill(scheme, seed) : Theme.card(scheme),
                     in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
             .stroke(Theme.hairline(scheme), lineWidth: 0.8))
@@ -185,10 +186,26 @@ struct NodesView: View {
                       name: profile.name, active: store.selectedID == profile.id)
         }
         .buttonStyle(PaperPressButtonStyle())
+        // 长按拖拽排序：拖到另一张配置卡上松手即换位并持久化
+        .draggable(profile.id.uuidString)
+        .dropDestination(for: String.self) { items, _ in
+            guard let raw = items.first, let draggedID = UUID(uuidString: raw),
+                  draggedID != profile.id else { return false }
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) {
+                store.moveSubscription(id: draggedID, to: profile.id)
+            }
+            return true
+        }
         .contextMenu {
             Button { detailTarget = profile } label: {
                 Label("详情", systemImage: "info.circle")
             }
+            Button {
+                withAnimation { store.moveSubscription(id: profile.id, by: -1) }
+            } label: { Label("左移", systemImage: "arrow.left") }
+            Button {
+                withAnimation { store.moveSubscription(id: profile.id, by: 1) }
+            } label: { Label("右移", systemImage: "arrow.right") }
             if profile.urlString != nil {
                 Button { Task { await refresh(profile) } } label: {
                     Label("刷新", systemImage: "arrow.clockwise")
@@ -691,6 +708,7 @@ struct NodesView: View {
 struct ProfileDetailSheet: View {
     let profile: Subscription
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accentSeed) private var seed
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {

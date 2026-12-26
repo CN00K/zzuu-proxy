@@ -30,6 +30,9 @@ struct HomeCardBackgroundView: View, Equatable {
     var regionLon: Double? = nil
     var regionLat: Double? = nil
     let scheme: ColorScheme
+    /// 强调色种子：只影响粉彩档定位点，其余档画作色不变；
+    /// 进 Equatable 比较，换种子时大卡重绘
+    var seed: AccentSeed = .redOrange
 
     private var region: (lon: Double, lat: Double)? {
         guard let regionLon, let regionLat else { return nil }
@@ -54,7 +57,7 @@ struct HomeCardBackgroundView: View, Equatable {
         ZStack {
             Pastel.gradient(scheme)
             GridPaper(lineColor: Theme.panelForeground(scheme).opacity(0.14), spacing: 26)
-            DotMatrixGlobe(region: region)
+            DotMatrixGlobe(region: region, markerColor: seed.accent(scheme))
         }
     }
 

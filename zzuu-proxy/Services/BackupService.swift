@@ -20,13 +20,16 @@ struct BackupPayload: Codable {
     var appearance: String?
     var homeCardStyle: String?
     var proxyMode: String?
+    var accentSeed: String?
+    var homeBlockOrder: String?
+    var homeBlockHidden: String?
 
     // 逐字段容错：旧备份缺新字段不整份失败（format/version 单独严格校验）
     init() {}
     private enum CodingKeys: String, CodingKey {
         case format, version, exportedAt, appVersion, subscriptions, manualNodes
         case settings, selectedSubscriptionID, selections, appearance
-        case homeCardStyle, proxyMode
+        case homeCardStyle, proxyMode, accentSeed, homeBlockOrder, homeBlockHidden
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -42,6 +45,9 @@ struct BackupPayload: Codable {
         appearance = try c.decodeIfPresent(String.self, forKey: .appearance)
         homeCardStyle = try c.decodeIfPresent(String.self, forKey: .homeCardStyle)
         proxyMode = try c.decodeIfPresent(String.self, forKey: .proxyMode)
+        accentSeed = try c.decodeIfPresent(String.self, forKey: .accentSeed)
+        homeBlockOrder = try c.decodeIfPresent(String.self, forKey: .homeBlockOrder)
+        homeBlockHidden = try c.decodeIfPresent(String.self, forKey: .homeBlockHidden)
     }
 }
 

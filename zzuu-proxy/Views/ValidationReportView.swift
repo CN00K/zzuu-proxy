@@ -8,6 +8,7 @@ struct ValidationReportCard: View {
     var collapsedLimit: Int? = nil
     var onDismiss: (() -> Void)? = nil
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accentSeed) private var seed
     @State private var expanded = false
 
     private var hasProblems: Bool { !report.issues.isEmpty || report.fatal != nil }
@@ -26,7 +27,7 @@ struct ValidationReportCard: View {
                           : (hasProblems ? "exclamationmark.triangle.fill"
                                          : "checkmark.circle.fill"))
                         .foregroundStyle(hasProblems
-                                         ? Theme.brandAccent(scheme)
+                                         ? Theme.brandAccent(scheme, seed)
                                          : Theme.foreground(scheme))
                     VStack(alignment: .leading, spacing: 2) {
                         Text("配置校验 · \(report.source)")
@@ -58,7 +59,7 @@ struct ValidationReportCard: View {
                                 Text(issue.level == .isolated ? "隔离" : "警告")
                                     .font(.caption2.weight(.semibold).monospaced())
                                     .foregroundStyle(issue.level == .isolated
-                                                     ? Theme.brandAccent(scheme)
+                                                     ? Theme.brandAccent(scheme, seed)
                                                      : Theme.secondaryText(scheme))
                                     .frame(width: 30, alignment: .leading)
                                 Text(verbatim: issue.message)
@@ -74,7 +75,7 @@ struct ValidationReportCard: View {
                         withAnimation { expanded.toggle() }
                     }
                     .font(.footnote.weight(.medium))
-                    .foregroundStyle(Theme.brandAccent(scheme))
+                    .foregroundStyle(Theme.brandAccent(scheme, seed))
                     .buttonStyle(PaperPressButtonStyle())
                 }
                 if report.isolatedNodes > 0, report.fatal == nil {
