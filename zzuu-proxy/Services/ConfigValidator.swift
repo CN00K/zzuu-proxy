@@ -121,6 +121,7 @@ enum ConfigValidation {
         "anytls": [["password"]],
         "snell": [["psk"]],
         "wireguard": [["private-key"], ["public-key", "peers"]],
+        "mieru": [["username"], ["password"], ["port-range", "port"]],
         "ssh": [["username"], ["password", "private-key"]],
     ]
     private static let builtinNames: Set<String> = [
@@ -379,7 +380,9 @@ enum ConfigValidation {
         guard knownTypes.contains(type) else {
             return ("unknown-type", "节点「\(name)」类型 \(rawType) 内核不支持，已隔离")
         }
-        if !noServerTypes.contains(type) {
+        // wireguard 多 peer 形态 server/port 在 peers 里，顶层可缺
+        let peersForm = type == "wireguard" && fields["peers"] != nil
+        if !noServerTypes.contains(type), !peersForm {
             let server = fields["server"]?.trimmingCharacters(in: .whitespaces) ?? ""
             if server.isEmpty {
                 return ("missing-server", "节点「\(name)」缺 server，已隔离")

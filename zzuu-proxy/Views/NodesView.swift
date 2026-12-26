@@ -295,7 +295,9 @@ struct NodesView: View {
                     }
                 } else {
                     HStack(spacing: 8) {
-                        TextField("粘贴 ss/vmess/vless/trojan/hy2/tuic/anytls 链接", text: $manualText)
+                        TextField("粘贴节点链接或 WireGuard 配置（ss/vless/hy2/snell/wg/mierus 等）",
+                                  text: $manualText, axis: .vertical)
+                            .lineLimit(1...6)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .font(.subheadline.monospaced())
@@ -622,9 +624,13 @@ struct NodesView: View {
     private func addManual() {
         errorText = nil
         do {
-            try store.addManualNode(link: manualText)
+            let node = try store.addManualNode(link: manualText)
             manualText = ""
             showAdd = false
+            // 未知参数等解析警告明示，不静默丢
+            if !node.warnings.isEmpty {
+                errorText = "节点已添加，但有警告：" + node.warnings.joined(separator: "；")
+            }
             Task { await hotSwitchIfConnected() }
         } catch {
             errorText = error.localizedDescription

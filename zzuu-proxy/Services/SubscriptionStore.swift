@@ -357,7 +357,8 @@ final class SubscriptionStore: ObservableObject {
 
     // MARK: - 手动节点
 
-    func addManualNode(link: String) throws {
+    @discardableResult
+    func addManualNode(link: String) throws -> ManualNode {
         let node = try NodeLinkParser.parse(link)
         if let idx = manualNodes.firstIndex(where: { $0.name == node.name }) {
             var replaced = node
@@ -368,6 +369,7 @@ final class SubscriptionStore: ObservableObject {
         }
         persistManual()
         selectedID = ManualConfig.profileID
+        return node
     }
 
     func deleteManualNode(_ node: ManualNode) {
@@ -582,6 +584,11 @@ final class SubscriptionStore: ObservableObject {
                     message: "节点「\(node.name)」重名，已改名为「\(newName)」"))
                 node.proxyYAML = replacingName(in: node.proxyYAML, with: newName)
                 node.name = newName
+            }
+            for warning in node.warnings {
+                linkIssues.append(.init(
+                    level: .warning, node: node.name, code: "link-unknown-param",
+                    message: "节点「\(node.name)」\(warning)"))
             }
             usedNames.insert(node.name)
             nodes.append(node)
