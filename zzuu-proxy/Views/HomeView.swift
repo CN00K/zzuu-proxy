@@ -136,7 +136,7 @@ struct HomeView: View {
                     .frame(width: 28, height: 28)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PaperPressButtonStyle(scale: 0.90))
             .accessibilityLabel("关闭更新提示")
         }
         .padding(.horizontal, 14)
@@ -341,7 +341,7 @@ struct HomeView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PaperPressButtonStyle())
                 .onLongPressGesture {
                     showQuickSwitch = true
                 }
@@ -458,7 +458,7 @@ struct HomeView: View {
                 }
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PaperPressButtonStyle())
     }
 
     // MARK: - 速率卡
@@ -503,7 +503,7 @@ struct HomeView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PaperPressButtonStyle())
             }
         }
     }
@@ -570,7 +570,7 @@ struct HomeView: View {
                                 ? Theme.activeFill(scheme) : Color.clear,
                                 in: Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PaperPressButtonStyle())
             }
         }
         .padding(4)
@@ -612,7 +612,7 @@ struct HomeView: View {
                                 .frame(width: 32, height: 32)
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PaperPressButtonStyle(scale: 0.90))
                         .disabled(refreshing)
                     }
                 }
@@ -818,6 +818,13 @@ struct QuickSwitchSheet: View {
                                     in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
                             .stroke(Theme.hairline(scheme), lineWidth: 0.8))
+                    }
+                } else if tunnel.isConnected, store.selected != nil {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("正在从内核读取节点…")
+                            .font(.footnote).foregroundStyle(Theme.secondaryText(scheme))
+                        NodeListSkeleton(rows: 4)
+                        Spacer()
                     }
                 } else {
                     Text(store.selected == nil ? "先添加订阅" : "暂无节点").foregroundStyle(Theme.secondaryText(scheme))

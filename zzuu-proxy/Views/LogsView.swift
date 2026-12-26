@@ -50,11 +50,22 @@ struct LogsView: View {
                         .disabled(loading)
                     }
                     PaperCard(radius: 20) {
+                        if loading, logText.isEmpty {
+                            VStack(alignment: .leading, spacing: 10) {
+                                PaperSkeletonBar(height: 11)
+                                PaperSkeletonBar(width: 240, height: 11)
+                                PaperSkeletonBar(width: 280, height: 11)
+                                PaperSkeletonBar(width: 180, height: 11)
+                            }
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("正在加载日志")
+                        } else {
                         Text(logText.isEmpty ? "暂无日志" : logText)
                             .font(.caption.monospaced())
                             .foregroundStyle(Theme.foreground(scheme))
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .textSelection(.enabled)
+                        }
                     }
                 }
                 .padding(.horizontal, 20)

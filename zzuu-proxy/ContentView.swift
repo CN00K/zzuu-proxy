@@ -39,11 +39,23 @@ extension View {
 /// 不重算点阵地球 Canvas，120fps 下不掉帧。只学动画手感，不用他人素材；
 /// 配色保持 Sharkode 纸感原质感（浅色纯黑胶囊、深色鼠尾草胶囊，不用玻璃材质）。
 struct ContentView: View {
+    @EnvironmentObject private var store: SubscriptionStore
+    @EnvironmentObject private var tunnel: TunnelManager
+    @EnvironmentObject private var settingsStore: SettingsStore
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectGeneration = 0
     @State private var tab = 0
     @State private var lastTab = 0
+    /// 深链导入：当前弹窗请求 + 排队请求（弹窗开着时再来深链不互相顶掉）
+    @State private var deepLinkRequest: DeepLinkImport.Request?
+    @State private var queuedDeepLink: DeepLinkImport.Request?
+    @State private var deepLinkImporting = false
+    @State private var deepLinkError: String?
+    @State private var deepLinkDoneNote: String?
+    /// 深浅切换交叉淡入：旧底色遮罩淡出，不闪白
+    @State private var schemeFadeColor: Color?
+    @State private var schemeFadeOpacity = 0.0
     /// 指示器形变开关：切页瞬间拉长，落定回弹
     @State private var pillStretched = false
     @Namespace private var tabPill
@@ -133,7 +145,7 @@ struct ContentView: View {
                             }
                         }
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PaperPressButtonStyle())
                 }
             }
             .padding(5)
@@ -141,10 +153,194 @@ struct ContentView: View {
             .overlay(Capsule().stroke(Theme.hairline(scheme), lineWidth: 0.8))
             .shadow(color: .black.opacity(0.08), radius: 14, y: 4)
             .padding(.bottom, 10)
+
+            // 深浅交叉淡入遮罩：切换瞬间盖旧底色再淡出，
+            // Canvas 大卡等不可插值的部分也不闪白/硬切
+            if let schemeFadeColor {
+                schemeFadeColor
+                    .opacity(schemeFadeOpacity)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                    .zIndex(2)
+            }
         }
         .pageBackground()
+        // 外观切换时全树颜色交叉淡入（手动三档与系统深浅都走这里）
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: scheme)
+        .onChange(of: scheme) { oldScheme, _ in
+            guard !reduceMotion else { return }
+            schemeFadeColor = Theme.background(oldScheme)
+            schemeFadeOpacity = 1
+            withAnimation(.easeOut(duration: 0.38)) {
+                schemeFadeOpacity = 0
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .goNodesTab)) { _ in
             select(1)
+        }
+        // 深链只弹窗确认/报错，绝不直接导入；快捷指令是 AppIntent 不走这里
+        .onOpenURL { url in
+            let request = DeepLinkImport.parse(url)
+            if deepLinkRequest == nil {
+                deepLinkError = nil
+                deepLinkDoneNote = nil
+                deepLinkRequest = request
+            } else {
+                queuedDeepLink = request
+            }
+        }
+        .sheet(item: $deepLinkRequest, onDismiss: {
+            deepLinkImporting = false
+            deepLinkError = nil
+            deepLinkDoneNote = nil
+            if let queuedDeepLink {
+                self.queuedDeepLink = nil
+                deepLinkRequest = queuedDeepLink
+            }
+        }) { request in
+            deepLinkSheet(request)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .presentationBackground(Theme.background(scheme))
+                .interactiveDismissDisabled(deepLinkImporting)
+        }
+    }
+
+    // MARK: - 深链导入确认弹窗
+
+    @ViewBuilder
+    private func deepLinkSheet(_ request: DeepLinkImport.Request) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if case .confirm(let urlString, let host, let name, let linkScheme) = request {
+                    EditorialHeader(section: "DEEP LINK", title: "导入订阅？",
+                                    subtitle: "外部链接（\(linkScheme)://）请求导入一份订阅")
+                    VStack(alignment: .leading, spacing: 4) {
+                        MonoLabel(text: "Source / 来源域名")
+                        Text(verbatim: host)
+                            .font(.headline.monospaced())
+                            .foregroundStyle(Theme.foreground(scheme))
+                            .textSelection(.enabled)
+                    }
+                    if let name {
+                        VStack(alignment: .leading, spacing: 4) {
+                            MonoLabel(text: "Name / 名称")
+                            Text(verbatim: name)
+                                .font(.subheadline)
+                                .foregroundStyle(Theme.foreground(scheme))
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        MonoLabel(text: "URL / 完整订阅链接（长按可复制核对）")
+                        Text(verbatim: urlString)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(Theme.foreground(scheme))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(12)
+                            .background(Theme.grouped(scheme),
+                                        in: RoundedRectangle(cornerRadius: 14,
+                                                             style: .continuous))
+                    }
+                    Text("请确认来源可信再导入。导入后将切换到该配置，连接中会热切换；点取消不会导入任何内容。")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.secondaryText(scheme))
+                    if let deepLinkError {
+                        Text(deepLinkError).font(.footnote).foregroundStyle(.red)
+                    }
+                    if let deepLinkDoneNote {
+                        Text(deepLinkDoneNote).font(.footnote)
+                            .foregroundStyle(Theme.secondaryText(scheme))
+                    }
+                    HStack(spacing: 10) {
+                        Button("取消") { deepLinkRequest = nil }
+                            .buttonStyle(PaperCapsuleButtonStyle(
+                                primary: false, large: true, fillWidth: true))
+                            .disabled(deepLinkImporting)
+                        Button {
+                            if deepLinkDoneNote != nil {
+                                deepLinkRequest = nil
+                                select(1)
+                            } else {
+                                Task { await confirmDeepLinkImport(request) }
+                            }
+                        } label: {
+                            if deepLinkImporting {
+                                HStack(spacing: 8) {
+                                    ProgressView()
+                                    Text("导入中…")
+                                }
+                            } else {
+                                Text(deepLinkDoneNote != nil ? "去节点页" : "导入订阅")
+                            }
+                        }
+                        .buttonStyle(PaperCapsuleButtonStyle(
+                            primary: true, large: true, fillWidth: true))
+                        .disabled(deepLinkImporting)
+                    }
+                } else if case .invalid(let message, let raw) = request {
+                    EditorialHeader(section: "DEEP LINK", title: "链接无法导入",
+                                    subtitle: "这条深链没有被导入")
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(Theme.brandAccent(scheme))
+                        Text(message)
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.foreground(scheme))
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        MonoLabel(text: "Raw / 原链接（长按可复制）")
+                        Text(verbatim: raw)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(Theme.secondaryText(scheme))
+                            .textSelection(.enabled)
+                            .lineLimit(6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(12)
+                            .background(Theme.grouped(scheme),
+                                        in: RoundedRectangle(cornerRadius: 14,
+                                                             style: .continuous))
+                    }
+                    Button("知道了") { deepLinkRequest = nil }
+                        .buttonStyle(PaperCapsuleButtonStyle(
+                            primary: true, large: true, fillWidth: true))
+                }
+            }
+            .padding(20)
+            .frame(maxWidth: 680)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .pageBackground()
+    }
+
+    /// 确认后走现有订阅导入流程（与节点页粘贴链接同一条路），
+    /// 失败留在弹窗里明确报错，可重试或取消。
+    private func confirmDeepLinkImport(_ request: DeepLinkImport.Request) async {
+        guard case .confirm(let urlString, _, let name, _) = request,
+              !deepLinkImporting else { return }
+        deepLinkImporting = true
+        deepLinkError = nil
+        defer { deepLinkImporting = false }
+        do {
+            let existed = store.subscriptions.contains { $0.urlString == urlString }
+            let imported = try await store.importFromURL(urlString)
+            // 深链带名称且是新订阅时采用；已存在的订阅不覆盖用户改过的名字
+            if let name, !existed {
+                store.rename(id: imported.id, to: name)
+            }
+            if tunnel.isConnected, let profile = store.selected {
+                let ok = await tunnel.reload(
+                    subscription: profile, settings: settingsStore.settings,
+                    selections: store.savedSelections(profileID: profile.id))
+                if !ok {
+                    deepLinkDoneNote = "订阅已导入，但热切换未生效，断开重连后新配置生效。"
+                    return
+                }
+            }
+            deepLinkRequest = nil
+            select(1)
+        } catch {
+            deepLinkError = "导入失败：\(error.localizedDescription)"
         }
     }
 }

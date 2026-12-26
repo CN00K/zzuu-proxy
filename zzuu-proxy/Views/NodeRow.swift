@@ -65,7 +65,7 @@ struct NodeRow: View, Equatable {
             .padding(.vertical, 10)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PaperPressButtonStyle(scale: 0.99, highlight: true))
     }
 
     static func timeText(_ at: TimeInterval) -> String {

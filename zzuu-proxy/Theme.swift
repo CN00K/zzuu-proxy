@@ -153,10 +153,40 @@ struct MonoLabel: View {
 
 // MARK: - 胶囊按钮
 
-/// 胶囊按钮：primary 墨底纸字，secondary 浅灰底墨字；按下 opacity 0.74，禁用 0.4。
+/// 统一按压反馈（学 prism_ui press 规格思路，只学参数不拷代码）：
+/// 主要按钮/卡片/tab 按压缩放到约 0.97 + 轻高亮，弹簧回弹；
+/// 列表行传 scale 0.99 + highlight 整行高亮，小图标传 0.90。
+/// 减弱动态效果时不缩放，只保留透明度变化。纸感实色，不上玻璃。
+struct PaperPressButtonStyle: ButtonStyle {
+    var scale: CGFloat = 0.97
+    var highlight = false
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed = configuration.isPressed
+        return configuration.label
+            .overlay {
+                if highlight {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Theme.foreground(scheme).opacity(pressed ? 0.07 : 0))
+                }
+            }
+            .scaleEffect(pressed && !reduceMotion ? scale : 1)
+            .opacity(pressed ? 0.86 : 1)
+            .brightness(pressed ? (scheme == .dark ? 0.05 : -0.03) : 0)
+            .animation(reduceMotion ? .easeOut(duration: 0.12)
+                                    : .spring(response: 0.28, dampingFraction: 0.82),
+                       value: pressed)
+    }
+}
+
+/// 胶囊按钮：primary 墨底纸字，secondary 浅灰底墨字；
+/// 按下缩放 0.97 + opacity 0.82（与 PaperPress 同规格），禁用 0.4。
 struct PaperCapsuleButtonStyle: ButtonStyle {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var primary = true
     var large = false
     var fillWidth = false
@@ -175,7 +205,100 @@ struct PaperCapsuleButtonStyle: ButtonStyle {
             .background(fillOverride
                 ?? (primary ? Theme.activeFill(scheme) : Theme.secondaryFill(scheme)),
                         in: Capsule())
-            .opacity(configuration.isPressed ? 0.74 : (isEnabled ? 1 : 0.4))
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
+            .opacity(configuration.isPressed ? 0.82 : (isEnabled ? 1 : 0.4))
+            .animation(reduceMotion ? .easeOut(duration: 0.12)
+                                    : .spring(response: 0.28, dampingFraction: 0.82),
+                       value: configuration.isPressed)
+    }
+}
+
+// MARK: - 骨架屏（纸感）
+
+/// 骨架条：分组底色圆角条，缓慢呼吸（1.1 秒往返）不闪烁；
+/// 减弱动态效果时静止。只占位示意结构，不编造数据。
+struct PaperSkeletonBar: View {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var width: CGFloat? = nil
+    var height: CGFloat = 12
+    @State private var breathing = false
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: height / 2, style: .continuous)
+            .fill(Theme.foreground(scheme).opacity(scheme == .dark ? 0.16 : 0.10))
+            .frame(width: width, height: height)
+            .frame(maxWidth: width == nil ? .infinity : nil, alignment: .leading)
+            .opacity(reduceMotion ? 0.75 : (breathing ? 0.55 : 1))
+            .onAppear {
+                guard !reduceMotion else { return }
+                withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
+                    breathing = true
+                }
+            }
+    }
+}
+
+/// 节点列表骨架：与真实节点卡同形（旗位 + 名称/协议两行 + 右侧延迟位），
+/// 连接后内核快照未回来、订阅导入下载中时占位。
+struct NodeListSkeleton: View {
+    @Environment(\.colorScheme) private var scheme
+    var rows = 5
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ForEach(0..<rows, id: \.self) { index in
+                HStack(spacing: 12) {
+                    PaperSkeletonBar(width: 28, height: 20)
+                    VStack(alignment: .leading, spacing: 6) {
+                        PaperSkeletonBar(width: [150, 118, 168, 132, 144][index % 5],
+                                         height: 13)
+                        PaperSkeletonBar(width: 52, height: 9)
+                    }
+                    Spacer()
+                    PaperSkeletonBar(width: 46, height: 11)
+                    PaperSkeletonBar(width: 20, height: 20)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                if index < rows - 1 {
+                    Rectangle().fill(Theme.hairline(scheme))
+                        .frame(height: 0.8).padding(.leading, 54)
+                }
+            }
+        }
+        .background(Theme.card(scheme),
+                    in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
+            .stroke(Theme.hairline(scheme), lineWidth: 0.8))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("正在加载节点")
+    }
+}
+
+/// 连接详情骨架：与真实连接卡同形（目标行 + 链路行 + 流量行）。
+struct ConnectionListSkeleton: View {
+    var rows = 4
+
+    var body: some View {
+        VStack(spacing: 8) {
+            ForEach(0..<rows, id: \.self) { index in
+                PaperCard(radius: 16, padding: 12) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            PaperSkeletonBar(width: [190, 150, 210, 165][index % 4],
+                                             height: 13)
+                            Spacer()
+                            PaperSkeletonBar(width: 34, height: 11)
+                        }
+                        PaperSkeletonBar(width: 130, height: 10)
+                        PaperSkeletonBar(width: 170, height: 10)
+                    }
+                }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("正在加载连接")
     }
 }
 

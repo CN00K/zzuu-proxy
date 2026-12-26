@@ -50,7 +50,9 @@ struct ConnectionsView: View {
                                 subtitle: "实时连接 · 每 1.5 秒刷新")
                 summaryCard
                 searchField
-                if filtered.isEmpty {
+                if !loaded, tunnel.isConnected {
+                    ConnectionListSkeleton(rows: 4)
+                } else if filtered.isEmpty {
                     emptyState
                 } else {
                     LazyVStack(spacing: 8) {
@@ -85,7 +87,7 @@ struct ConnectionsView: View {
         PaperCard(padding: 14) {
             HStack(spacing: 0) {
                 summaryColumn(label: "连接 TOTAL",
-                              value: String(items.count))
+                              value: loaded ? String(items.count) : "—")
                 summaryColumn(label: "累计上传 UP",
                               value: Format.bytes(totalUp))
                 summaryColumn(label: "累计下载 DOWN",
@@ -132,7 +134,7 @@ struct ConnectionsView: View {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(Theme.secondaryText(scheme))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PaperPressButtonStyle(scale: 0.90))
             }
         }
         .padding(.horizontal, 14)
@@ -212,7 +214,7 @@ private struct ConnectionRow: View, Equatable {
                             .frame(width: 30, height: 30)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PaperPressButtonStyle(scale: 0.90))
                     .accessibilityLabel("关闭这条连接")
                 }
                 if !info.chains.isEmpty {

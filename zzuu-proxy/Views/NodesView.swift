@@ -57,7 +57,15 @@ struct NodesView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 20)
                 }
-                if store.isManualSelected {
+                if busy {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("正在下载订阅…")
+                            .font(.footnote).foregroundStyle(Theme.secondaryText(scheme))
+                        NodeListSkeleton(rows: 4)
+                    }
+                    .padding(.horizontal, 20)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                } else if store.isManualSelected {
                     manualNodeList
                 } else {
                     groupChips.padding(.horizontal, 20)
@@ -170,7 +178,7 @@ struct NodesView: View {
             cardLabel(typeText: profile.kind == .file ? "FILE / 文件" : "SUBSCRIPTION / 订阅",
                       name: profile.name, active: store.selectedID == profile.id)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PaperPressButtonStyle())
         .contextMenu {
             Button { detailTarget = profile } label: {
                 Label("详情", systemImage: "info.circle")
@@ -219,7 +227,7 @@ struct NodesView: View {
         } label: {
             cardLabel(typeText: "MANUAL / 手动", name: "手动节点", active: store.isManualSelected)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PaperPressButtonStyle())
     }
 
     private var addCard: some View {
@@ -238,7 +246,7 @@ struct NodesView: View {
                 .stroke(style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
                 .foregroundStyle(Theme.secondaryText(scheme).opacity(0.8)))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PaperPressButtonStyle())
     }
 
     // MARK: - 添加区
@@ -294,7 +302,13 @@ struct NodesView: View {
                             .disabled(manualText.isEmpty)
                     }
                 }
-                if busy { ProgressView() }
+                if busy {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("正在下载订阅…").font(.footnote)
+                            .foregroundStyle(Theme.secondaryText(scheme))
+                    }
+                }
             }
         }
     }
@@ -446,6 +460,14 @@ struct NodesView: View {
                         if tunnel.isConnected { await tunnel.refreshProxies() }
                     }
                 }
+            } else if tunnel.isConnected, store.selected != nil {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("正在从内核读取节点…（proxy-providers 拉取可能需要一点时间）")
+                        .font(.footnote).foregroundStyle(Theme.secondaryText(scheme))
+                    NodeListSkeleton(rows: 5)
+                    Spacer()
+                }
+                .padding(.horizontal, 20)
             } else if let profile = store.selected,
                       store.localResult(for: profile).providersOnly {
                 emptyState("这个配置靠 proxy-providers 拉节点，连接后这里出节点")

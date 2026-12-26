@@ -45,6 +45,14 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
+        # 深链导入：clash:// / clashmeta:// 兼容机场面板一键导入，
+        # zzuu-proxy:// 自有 scheme；收到后只弹窗确认，不直接导入
+        CFBundleURLTypes:
+          - CFBundleURLName: me.zzuu.zzuu-proxy
+            CFBundleURLSchemes:
+              - zzuu-proxy
+              - clash
+              - clashmeta
         NSCameraUsageDescription: 扫描订阅二维码
         NSLocalNetworkUsageDescription: 局域网共享代理与节点检测
         ITSAppUsesNonExemptEncryption: false

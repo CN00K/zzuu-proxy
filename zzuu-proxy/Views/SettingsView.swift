@@ -97,7 +97,7 @@ struct SettingsView: View {
             .padding(16)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PaperPressButtonStyle(scale: 0.99, highlight: true))
     }
 
     // MARK: - 内核配置
@@ -301,12 +301,15 @@ struct SettingsView: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PaperPressButtonStyle())
         .accessibilityLabel("首页卡片背景 \(style.title)")
     }
 
     private func appearanceButton(_ title: String, value: String) -> some View {
-        Button(title) { appearance = value }
+        // 深浅切换交叉淡入（ContentView 按 scheme 变化做遮罩+颜色过渡）
+        Button(title) {
+            withAnimation(.easeInOut(duration: 0.35)) { appearance = value }
+        }
             .buttonStyle(PaperCapsuleButtonStyle(primary: appearance == value, large: false))
     }
 
@@ -378,7 +381,7 @@ struct SettingsView: View {
                     }
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PaperPressButtonStyle(scale: 0.99, highlight: true))
                 HStack(spacing: 10) {
                     Image(systemName: "arrow.down.circle")
                         .foregroundStyle(Theme.foreground(scheme))
@@ -437,6 +440,8 @@ struct SettingsView: View {
                     }
                 }
                 Text("快捷指令：开启代理 / 关闭代理 / 切换代理")
+                    .font(.footnote).foregroundStyle(Theme.secondaryText(scheme))
+                Text("深链导入：clash://install-config?url=订阅链接（兼容 clashmeta://、zzuu-proxy://，导入前会弹窗确认来源）")
                     .font(.footnote).foregroundStyle(Theme.secondaryText(scheme))
                 Text(TunnelIdentifiers.diagnosticText)
                     .font(.caption.monospaced()).foregroundStyle(Theme.secondaryText(scheme))
