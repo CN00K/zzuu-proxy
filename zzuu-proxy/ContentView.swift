@@ -20,17 +20,24 @@ struct StaggerIn: ViewModifier {
     @Environment(\.pageActive) private var active
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func body(content: Content) -> some View {
+        // 2026-12-26 真机卡顿修复：错峰入场每元素一条动画+整页缩放
+        // 让过渡帧全页重绘，改为直通；切页只剩整页位移+淡入
         content
-            .opacity(active || reduceMotion ? 1 : 0)
-            .offset(y: active || reduceMotion ? 0 : 8)
-            .animation(reduceMotion ? nil
-                       : .spring(response: 0.32, dampingFraction: 0.88)
-                           .delay(active ? delay : 0),
-                       value: active)
     }
 }
 extension View {
     func staggerIn(_ delay: Double) -> some View { modifier(StaggerIn(delay: delay)) }
+}
+
+/// 页面冻结壳：激活态不变时父级重算不重跑页面 body
+/// （第三页在另两页切换时完全冻结，不参与布局/绘制）
+private struct PageShell<Content: View>: View, Equatable {
+    let active: Bool
+    let content: Content
+    static func == (lhs: PageShell, rhs: PageShell) -> Bool {
+        lhs.active == rhs.active
+    }
+    var body: some View { content }
 }
 
 /// 三 tab 悬浮胶囊栏：选中指示器液态滑动+形变（滑动中拉长、落定回弹），
@@ -56,9 +63,6 @@ struct ContentView: View {
     /// 深浅切换交叉淡入：旧底色遮罩淡出，不闪白
     @State private var schemeFadeColor: Color?
     @State private var schemeFadeOpacity = 0.0
-    /// 指示器形变开关：切页瞬间拉长，落定回弹
-    @State private var pillStretched = false
-    @Namespace private var tabPill
     /// 强调色种子（设置-外观可选，持久化；默认红橙=既有定版）
     @AppStorage("accentSeed") private var accentSeedRaw = AccentSeed.redOrange.rawValue
     private var accentSeed: AccentSeed {
@@ -74,7 +78,7 @@ struct ContentView: View {
     /// 页面与指示器共用同一条弹簧，动作同步
     private var pageSpring: Animation {
         reduceMotion ? .easeInOut(duration: 0.18)
-                     : .spring(response: 0.32, dampingFraction: 0.88)
+                     : .spring(response: 0.28, dampingFraction: 0.92)
     }
 
     private func select(_ index: Int) {
@@ -82,19 +86,10 @@ struct ContentView: View {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         lastTab = tab
         selectGeneration += 1
-        let generation = selectGeneration
-        // 弹簧可打断：连点直接改目标值，不排队
+        // 弹簧可打断：连点直接改目标值，不排队。
+        // 胶囊不再拉伸形变（matchedGeometry+scale 每帧牵连整栏重绘），
+        // 改为独立位移滑动，与页面同曲线但不互相牵连
         withAnimation(pageSpring) { tab = index }
-        guard !reduceMotion else { pillStretched = false; return }
-        // 形变收小：轻拉长、落位只回弹一次；连点时旧回弹作废
-        pillStretched = true
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 90_000_000)
-            guard generation == selectGeneration else { return }
-            withAnimation(.spring(response: 0.30, dampingFraction: 0.72)) {
-                pillStretched = false
-            }
-        }
     }
 
     /// 保活页面：选中页不透明无位移，其余按方向淡出偏移
@@ -102,12 +97,15 @@ struct ContentView: View {
                                      @ViewBuilder content: () -> Content) -> some View {
         let selected = tab == index
         // 空间方向：左边的页停在左侧、右边的页停在右侧，滑动方向与 tab 顺序一致
-        let restOffset: CGFloat = index < tab ? -24 : 24
-        return content()
+        let restOffset: CGFloat = index < tab ? -18 : 18
+        return PageShell(active: selected, content: content())
+            .equatable()
             .environment(\.pageActive, selected)
+            // 合成图层：整页先栅格化，过渡只动图层位移/透明度（GPU），
+            // Canvas/折线/阴影不在过渡帧重绘；去掉整页缩放（全页重采样）
+            .compositingGroup()
             .opacity(selected ? 1 : 0)
             .offset(x: selected || reduceMotion ? 0 : restOffset)
-            .scaleEffect(selected || reduceMotion ? 1 : 0.98)
             .allowsHitTesting(selected)
             .accessibilityHidden(!selected)
             .zIndex(selected ? 1 : 0)
@@ -131,7 +129,6 @@ struct ContentView: View {
                         VStack(spacing: 3) {
                             Image(systemName: tabs[index].icon)
                                 .font(.system(size: 18, weight: .medium))
-                                .scaleEffect(tab == index ? 1.08 : 1)
                             Text(tabs[index].title).font(.caption2)
                         }
                         .foregroundStyle(tab == index
@@ -139,21 +136,19 @@ struct ContentView: View {
                                          : Theme.foreground(scheme).opacity(0.65))
                         .animation(pageSpring, value: tab)
                         .frame(width: 76, height: 52)
-                        .background {
-                            if tab == index {
-                                // 原质感：实色胶囊（不用玻璃材质），只借滑动形变手感
-                                Capsule()
-                                    .fill(Theme.activeFill(scheme, accentSeed))
-                                    .scaleEffect(x: pillStretched ? 1.12 : 1,
-                                                 y: pillStretched ? 0.96 : 1)
-                                    .matchedGeometryEffect(id: "tabPill", in: tabPill)
-                            }
-                        }
                     }
                     .buttonStyle(PaperPressButtonStyle())
                 }
             }
             .padding(5)
+            .background(alignment: .leading) {
+                // 实色胶囊（不用玻璃）：纯位移滑动，独立图层不牵连页面树
+                Capsule()
+                    .fill(Theme.activeFill(scheme, accentSeed))
+                    .frame(width: 76, height: 52)
+                    .offset(x: 5 + CGFloat(tab) * 80)
+                    .animation(pageSpring, value: tab)
+            }
             .background(Theme.card(scheme).opacity(scheme == .dark ? 0.96 : 0.92), in: Capsule())
             .overlay(Capsule().stroke(Theme.hairline(scheme), lineWidth: 0.8))
             .shadow(color: .black.opacity(0.08), radius: 14, y: 4)
@@ -171,10 +166,8 @@ struct ContentView: View {
         }
         .pageBackground()
         .environment(\.accentSeed, accentSeed)
-        // 外观切换时全树颜色交叉淡入（手动三档与系统深浅都走这里）
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: scheme)
-        // 换强调色种子同样交叉淡入，不硬切
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: accentSeedRaw)
+        // 深浅/强调色不再全树颜色动画（每帧全树重算重绘）；深浅靠下方
+        // 旧底色遮罩淡出过渡，强调色直接切换
         .onChange(of: scheme) { oldScheme, _ in
             guard !reduceMotion else { return }
             schemeFadeColor = Theme.background(oldScheme)
