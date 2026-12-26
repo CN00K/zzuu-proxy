@@ -522,7 +522,7 @@ final class TunnelManager: ObservableObject {
     }
 
     /// 失败原因分类（行内直写：超时/被拒/DNS失败/失败）
-    static func classifyFailure(_ message: String) -> String {
+    nonisolated static func classifyFailure(_ message: String) -> String {
         let m = message.lowercased()
         if m.contains("timeout") || m.contains("deadline") || m.contains("timed out") { return "超时" }
         if m.contains("refused") { return "被拒" }
