@@ -15,7 +15,7 @@ struct BackupView: View {
     @AppStorage("homeCardStyle") private var homeCardStyleRaw = HomeCardStyle.pastel.rawValue
     @AppStorage("accentSeed") private var accentSeedRaw = AccentSeed.redOrange.rawValue
     @AppStorage(HomeBlock.orderKey) private var homeBlockOrderRaw = HomeBlock.defaultOrderText
-    @AppStorage(HomeBlock.hiddenKey) private var homeBlockHiddenRaw = 
+    @AppStorage(HomeBlock.hiddenKey) private var homeBlockHiddenRaw = ""
 
     @State private var showExportConfirm = false
     @State private var exportItem: ExportItem?
