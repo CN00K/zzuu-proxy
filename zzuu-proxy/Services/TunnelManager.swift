@@ -1087,6 +1087,9 @@ final class TunnelManager: ObservableObject {
                 }
             }
             lastTotals = (rest.upTotal, rest.downTotal, now)
+            // 非首页：只维护总量基线，不发布速率/不追加折线/不写诊断，
+            // 切页与其它页滚动不被每秒重绘打扰；回首页下一秒即恢复真实速率
+            guard homeVisible else { return }
             traffic = TrafficSnapshot(uploadTotal: rest.upTotal, downloadTotal: rest.downTotal,
                                       uploadRate: upRate, downloadRate: downRate,
                                       connections: rest.connections)
@@ -1147,6 +1150,7 @@ final class TunnelManager: ObservableObject {
         if upTotal > 0 || downTotal > 0 {
             lastTotals = (upTotal, downTotal, now)
         }
+        guard homeVisible else { return }
         uploadHistory = Array((uploadHistory + [max(upRate, 0)]).suffix(30))
         downloadHistory = Array((downloadHistory + [max(downRate, 0)]).suffix(30))
         traffic = TrafficSnapshot(uploadTotal: upTotal, downloadTotal: downTotal,

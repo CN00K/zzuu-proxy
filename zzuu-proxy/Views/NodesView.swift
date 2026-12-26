@@ -48,7 +48,8 @@ struct NodesView: View {
             VStack(spacing: 10) {
                 EditorialHeader(section: "NODES", number: "02", title: "节点")
                     .padding(.horizontal, 20)
-                configCards
+                    .staggerIn(0)
+                configCards.staggerIn(0.03)
                 if showAdd { addArea.padding(.horizontal, 20) }
                 if let errorText {
                     Text(errorText).font(.footnote).foregroundStyle(.red)

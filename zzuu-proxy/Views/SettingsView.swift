@@ -18,8 +18,8 @@ struct SettingsView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 20) {
-                    EditorialHeader(section: "SETTINGS", number: "03", title: "设置")
-                    proxySection
+                    EditorialHeader(section: "SETTINGS", number: "03", title: "设置").staggerIn(0)
+                    proxySection.staggerIn(0.03)
                     kernelSection
                     delaySection
                     subscriptionSection

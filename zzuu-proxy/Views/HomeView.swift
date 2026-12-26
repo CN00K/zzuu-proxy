@@ -10,6 +10,7 @@ struct HomeView: View {
     @EnvironmentObject private var updateChecker: UpdateChecker
     @EnvironmentObject private var announcements: AnnouncementService
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.pageActive) private var pageActive
     @State private var busy = false
     @State private var showQuickSwitch = false
     @State private var refreshing = false
@@ -37,14 +38,14 @@ struct HomeView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 8) {
-                    homeHeader
+                    homeHeader.staggerIn(0)
                     // 公告弹窗优先，横幅在公告关闭后才显示，不打架
                     if announcements.pending == nil,
                        let update = updateChecker.available {
                         updateBanner(update)
                     }
-                    pastelPanel
-                    rateCard
+                    pastelPanel.staggerIn(0.03)
+                    rateCard.staggerIn(0.05)
                     exitIPRow
                     modeSection
                     if let profile = store.selected { profileCard(profile) }
@@ -75,6 +76,11 @@ struct HomeView: View {
                 if tunnel.isConnected { Task { await tunnel.refreshExitIP() } }
             }
             .onDisappear { tunnel.homeVisible = false }
+            .onChange(of: pageActive) { _, active in
+                // 保活页不消失，靠激活态门控轮询发布（非首页不刷速率/折线）
+                tunnel.homeVisible = active
+                if active, tunnel.isConnected { Task { await tunnel.refreshExitIP() } }
+            }
             .sheet(isPresented: $showQuickSwitch) {
                 QuickSwitchSheet()
                     .environmentObject(store)
@@ -535,7 +541,7 @@ struct HomeView: View {
             }
             .foregroundStyle(Theme.foreground(scheme))
             .lineLimit(1)
-            Sparkline(values: history)
+            Sparkline(values: history).equatable()
                 .frame(height: 22)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -693,7 +699,8 @@ struct HomeView: View {
 }
 
 /// 迷你折线（真实速率历史采样）
-struct Sparkline: View {
+struct Sparkline: View, Equatable {
+    static func == (lhs: Sparkline, rhs: Sparkline) -> Bool { lhs.values == rhs.values }
     @Environment(\.colorScheme) private var scheme
     let values: [Int64]
     var body: some View {
