@@ -19,6 +19,7 @@ struct NodesView: View {
     @State private var showFileImporter = false
     @State private var selectedGroupName: String?
     @State private var testingAll = false
+    @State private var testNote: String?
     @State private var testTask: Task<Void, Never>?
     @State private var renameTarget: Subscription?
     @State private var renameText = ""
@@ -347,12 +348,71 @@ struct NodesView: View {
                              settings: settingsStore.settings)
     }
 
+    /// 只测未测 / 选最快（当前组）
+    private func testActionRow(group: ProxyGroup) -> some View {
+        HStack(spacing: 8) {
+            Button {
+                guard !testingAll else { return }
+                testTask = Task {
+                    testingAll = true
+                    await tunnel.testAll(names: group.members,
+                                         endpoints: effective.endpoints,
+                                         settings: settingsStore.settings,
+                                         onlyUntested: true)
+                    testingAll = false
+                }
+            } label: { Label("只测未测", systemImage: "bolt.badge.clock") }
+            .buttonStyle(PaperCapsuleButtonStyle(primary: false, large: false))
+            .disabled(testingAll)
+            Button { selectFastest(group: group) } label: {
+                Label("选最快", systemImage: "hare")
+            }
+            .buttonStyle(PaperCapsuleButtonStyle(primary: false, large: false))
+            Spacer()
+        }
+        .padding(.horizontal, 20)
+    }
+
+    /// 一键切当前组延迟最低；与当前差异低于阈值（30ms 与 10% 取大）不乱切防抖
+    private func selectFastest(group: ProxyGroup) {
+        let candidates = group.members.filter { !InfoNode.isInfo($0) }
+            .compactMap { name -> (String, Int)? in
+                guard let record = tunnel.delayRecords[name], record.ms > 0
+                else { return nil }
+                return (name, record.ms)
+            }
+        guard let fastest = candidates.min(by: { $0.1 < $1.1 }) else {
+            testNote = "还没有测速结果，先全部测速"
+            return
+        }
+        if fastest.0 == group.now {
+            testNote = "当前已是最快（\(fastest.1) ms）"
+            return
+        }
+        if let current = tunnel.delayRecords[group.now], current.ms > 0 {
+            let threshold = max(30, current.ms / 10)
+            if current.ms - fastest.1 < threshold {
+                testNote = "当前 \(current.ms) ms 与最快 \(fastest.1) ms 差距小，未切换防抖"
+                return
+            }
+        }
+        selectNode(group: group, member: fastest.0)
+        testNote = "已切到最快：\(fastest.0)（\(fastest.1) ms）"
+    }
+
     // MARK: - 节点列表
 
     private var nodeArea: some View {
         Group {
             if let group = currentGroup {
                 VStack(spacing: 8) {
+                    testActionRow(group: group)
+                    if let testNote {
+                        Text(testNote).font(.footnote)
+                            .foregroundStyle(Theme.secondaryText(scheme))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 20)
+                    }
                     Group {
                         Text(tunnel.isConnected
                              ? "已连接，全部测速走内核真实延迟"
@@ -367,6 +427,7 @@ struct NodesView: View {
                                 NodeRow(name: member,
                                         type: effective.snapshot.nodes[member]?.type,
                                         delay: effective.snapshot.nodes[member]?.delay,
+                                        record: tunnel.delayRecords[member],
                                         selected: group.now == member) {
                                     selectNode(group: group, member: member)
                                 }
@@ -451,6 +512,7 @@ struct NodesView: View {
                             NodeRow(name: node.name,
                                     type: effective.snapshot.nodes[node.name]?.type,
                                     delay: effective.snapshot.nodes[node.name]?.delay,
+                                    record: tunnel.delayRecords[node.name],
                                     selected: effective.snapshot.groups
                                         .first(where: { $0.name == ManualConfig.groupName })?.now == node.name) {
                                 store.selectNode(profileID: ManualConfig.profileID,

@@ -23,6 +23,20 @@ final class TunnelManager: ObservableObject {
     @Published private(set) var offlineDelays: [String: Int] = [:]
     /// 统一测速结果（内核 URLTest + TCP 都写这里，界面只认这一份，0 = 超时）
     @Published private(set) var measuredDelays: [String: Int] = [:]
+    /// 每节点最近延迟记录（ms/时间/TCP或内核/失败原因），落盘持久化
+    struct DelayRecord: Codable, Equatable {
+        var ms: Int
+        var at: TimeInterval
+        var tcp: Bool
+        var error: String?
+        var isStale: Bool { Date().timeIntervalSince1970 - at > 1800 }
+    }
+    @Published private(set) var delayRecords: [String: DelayRecord] = {
+        guard let data = UserDefaults.standard.data(forKey: "delayRecords.v1"),
+              let decoded = try? JSONDecoder().decode([String: DelayRecord].self, from: data)
+        else { return [:] }
+        return decoded
+    }()
     /// 测速进度（已完成/总数），nil = 没在测
     @Published private(set) var testProgress: (done: Int, total: Int)?
 
@@ -482,33 +496,111 @@ final class TunnelManager: ObservableObject {
     /// 失败返回 -1（对照内核 bind/clash/control.go）；app 侧等待取设置值与
     /// 内核 5 秒的较大者 +3 秒余量，不先于内核判超时。
     func testDelay(node: String, settings: AppSettings) async -> Int? {
-        let command: [String: Any] = ["cmd": "urltest", "name": node,
-                                      "url": settings.delayTestURL]
-        // REST 主通道（provider 消息真机回空），失败再走 provider
-        var rawDelay = await restDelay(node: node, settings: settings)
-        var elapsed = -1
-        var via = "REST"
-        if rawDelay == nil {
-            let wait = TimeInterval(max(5, settings.delayTimeoutSeconds) + 3)
-            let root = await commandJSON(command, timeout: wait)
-            rawDelay = (root?["delay"] as? NSNumber)?.intValue
-            elapsed = (root?["elapsedMs"] as? NSNumber)?.intValue ?? -1
-            via = "provider兜底"
-        }
+        let (ms, error) = await probeTwice(node: node, endpoint: nil, settings: settings)
+        recordDelay(name: node, ms: ms, tcp: false, error: error)
         if !suppressTestDiagnostic {
-            noteTestDiagnostic("测速：单节点 \(node) delay=\(rawDelay.map(String.init) ?? "无响应") "
-                + "elapsedMs=\(elapsed) via=\(via) url=\(settings.delayTestURL) connected=\(isConnected)"
-                + (sweepFallbackReason.map { "；\($0)" } ?? ""))
+            noteTestDiagnostic("测速：单节点 \(node) 中位=\(ms)ms 失败=\(error ?? "无") url=\(settings.delayTestURL)")
         }
-        guard let delay = rawDelay, delay > 0,
-              delay <= max(1, settings.delayTimeoutSeconds) * 1000 else {
-            measuredDelays[node] = 0
-            proxies.nodes[node]?.delay = 0
-            return nil
+        return ms > 0 ? ms : nil
+    }
+
+
+    /// 记录一次测速结果：统一回填 measured/offline/proxies + 持久化最近记录
+    private func recordDelay(name: String, ms: Int, tcp: Bool, error: String?) {
+        measuredDelays[name] = ms
+        if tcp { offlineDelays[name] = ms }
+        proxies.nodes[name]?.delay = ms
+        delayRecords[name] = DelayRecord(ms: ms, at: Date().timeIntervalSince1970,
+                                         tcp: tcp, error: error)
+        if delayRecords.count > 600 {
+            let sorted = delayRecords.sorted { $0.value.at > $1.value.at }
+            delayRecords = Dictionary(uniqueKeysWithValues: Array(sorted.prefix(600)))
         }
-        measuredDelays[node] = delay
-        proxies.nodes[node]?.delay = delay
-        return delay
+        if let data = try? JSONEncoder().encode(delayRecords) {
+            UserDefaults.standard.set(data, forKey: "delayRecords.v1")
+        }
+    }
+
+    /// 失败原因分类（行内直写：超时/被拒/DNS失败/失败）
+    static func classifyFailure(_ message: String) -> String {
+        let m = message.lowercased()
+        if m.contains("timeout") || m.contains("deadline") || m.contains("timed out") { return "超时" }
+        if m.contains("refused") { return "被拒" }
+        if m.contains("no such host") || m.contains("dns") || m.contains("resolve")
+            || m.contains("name or service") { return "DNS失败" }
+        return "失败"
+    }
+
+    /// 内核单次探针：REST delay（带失败原因），控制器不可达时 provider 兜底
+    private func probeKernelOnce(node: String, settings: AppSettings) async -> (Int?, String?) {
+        let encoded = node.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? node
+        let urlEncoded = settings.delayTestURL.addingPercentEncoding(
+            withAllowedCharacters: .urlQueryAllowed) ?? settings.delayTestURL
+        let timeoutMs = max(5, settings.delayTimeoutSeconds) * 1000
+        let (port, secret) = controllerEndpoint()
+        if port > 0, let url = URL(string:
+            "http://127.0.0.1:\(port)/proxies/\(encoded)/delay?url=\(urlEncoded)&timeout=\(timeoutMs)") {
+            var request = URLRequest(url: url, timeoutInterval: Double(timeoutMs) / 1000 + 2)
+            if !secret.isEmpty {
+                request.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
+            }
+            let config = URLSessionConfiguration.ephemeral
+            config.timeoutIntervalForRequest = Double(timeoutMs) / 1000 + 2
+            do {
+                let (data, response) = try await URLSession(configuration: config).data(for: request)
+                let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+                if let delay = (root?["delay"] as? NSNumber)?.intValue, delay > 0 {
+                    return (delay, nil)
+                }
+                let message = (root?["message"] as? String) ?? "HTTP \((response as? HTTPURLResponse)?.statusCode ?? -1)"
+                return (nil, Self.classifyFailure(message))
+            } catch let error as URLError where error.code == .timedOut {
+                return (nil, "超时")
+            } catch {
+                return (nil, Self.classifyFailure(error.localizedDescription))
+            }
+        }
+        // provider 兜底
+        let wait = TimeInterval(max(5, settings.delayTimeoutSeconds) + 3)
+        let root = await commandJSON(["cmd": "urltest", "name": node,
+                                      "url": settings.delayTestURL], timeout: wait)
+        if let delay = (root?["delay"] as? NSNumber)?.intValue, delay > 0 {
+            return (delay, nil)
+        }
+        return (nil, "超时")
+    }
+
+    /// 热身一次不计 + 测两次取中位（两次都成取中位=均值下取整，一成一败取成功值）
+    private func probeTwice(node: String, endpoint: LocalProxies.Endpoint?,
+                            settings: AppSettings) async -> (Int, String?) {
+        let tcp = !isConnected
+        func once() async -> (Int?, String?) {
+            if tcp {
+                guard let endpoint else { return (nil, "失败") }
+                return await Self.tcpConnectDelayDetailed(
+                    host: endpoint.host, port: endpoint.port,
+                    timeoutSeconds: max(1, settings.delayTimeoutSeconds))
+            }
+            return await probeKernelOnce(node: node, settings: settings)
+        }
+        _ = await once()  // 热身不计（建连/DNS 缓存预热）
+        if Task.isCancelled { return (0, "已取消") }
+        var successes: [Int] = []
+        var lastError: String? = "超时"
+        for _ in 0..<2 {
+            let (ms, error) = await once()
+            if let ms, ms > 0, ms <= max(1, settings.delayTimeoutSeconds) * 1000 {
+                successes.append(ms)
+            } else if let error {
+                lastError = error
+            }
+            if Task.isCancelled { break }
+        }
+        guard !successes.isEmpty else { return (0, lastError) }
+        successes.sort()
+        let median = successes.count == 2
+            ? (successes[0] + successes[1]) / 2 : successes[successes.count / 2]
+        return (median, nil)
     }
 
     private func noteTestDiagnostic(_ text: String) {
@@ -516,161 +608,52 @@ final class TunnelManager: ObservableObject {
         UserDefaults.standard.set(text, forKey: "lastTestDiagnostic")
     }
 
-    /// 全部测速（连接态扩展内 sweep / 未连接 TCP），带进度、可取消。
-    /// 信息伪节点（剩余流量/到期等）不参与。
+    /// 全部测速：当前分组流水线并发（边测边出、可取消保留已出结果），
+    /// 信息伪节点跳过不占并发；onlyUntested 只测无记录的。
+    /// 并发自适应：默认 12，按目标数收放（少则不空转、多则上限 16）。
     func testAll(names: [String],
                  endpoints: [String: LocalProxies.Endpoint],
-                 settings: AppSettings) async {
-        let targets = names.filter { !$0.isEmpty && !InfoNode.isInfo($0) }
-        guard !targets.isEmpty else { return }
-        testProgress = (0, targets.count)
-        defer { testProgress = nil }
-        if isConnected {
-            if await restJSON(path: "/version") != nil {
-                await testAllREST(targets: targets, settings: settings)
-            } else {
-                await testAllSweep(targets: targets, settings: settings)
-            }
-            await refreshProxies()
+                 settings: AppSettings,
+                 onlyUntested: Bool = false) async {
+        var targets = names.filter { !$0.isEmpty && !InfoNode.isInfo($0) }
+        if onlyUntested { targets = targets.filter { delayRecords[$0] == nil } }
+        guard !targets.isEmpty else {
+            noteTestDiagnostic(onlyUntested ? "测速：当前组都测过了" : "测速：无可测节点")
             return
         }
-        let limit = max(1, min(settings.delayConcurrency, 32))
-        await withTaskGroup(of: (String, Int).self) { group in
+        let tcp = !isConnected
+        let width = max(1, min(settings.delayConcurrency, 16, max(4, targets.count)))
+        testProgress = (0, targets.count)
+        defer { testProgress = nil }
+        await withTaskGroup(of: (String, Int, String?).self) { group in
             var iterator = targets.makeIterator()
             var done = 0
             func enqueue(_ name: String) {
                 group.addTask { [weak self] in
-                    guard self != nil, !Task.isCancelled else { return (name, 0) }
-                    if let endpoint = endpoints[name] {
-                        let delay = await Self.tcpConnectDelay(
-                            host: endpoint.host, port: endpoint.port,
-                            timeoutSeconds: max(1, settings.delayTimeoutSeconds)) ?? 0
-                        return (name, delay)
-                    }
-                    return (name, 0)
-                }
-            }
-            for _ in 0..<limit {
-                guard let name = iterator.next() else { break }
-                enqueue(name)
-            }
-            for await (name, delay) in group {
-                offlineDelays[name] = delay
-                measuredDelays[name] = delay
-                done += 1
-                testProgress = (done, targets.count)
-                if Task.isCancelled { group.cancelAll(); continue }
-                if let next = iterator.next() { enqueue(next) }
-            }
-        }
-        noteTestDiagnostic("测速：TCP 共 \(targets.count) 个，"
-            + "成功 \(targets.filter { (measuredDelays[$0] ?? 0) > 0 }.count) 个")
-    }
-
-    /// 连接态全部测速主通道：controller REST delay 并发（上限 10）
-    private func testAllREST(targets: [String], settings: AppSettings) async {
-        let width = max(1, min(settings.delayConcurrency, 10))
-        let timeoutLimit = max(1, settings.delayTimeoutSeconds) * 1000
-        await withTaskGroup(of: (String, Int).self) { group in
-            var iterator = targets.makeIterator()
-            var done = 0
-            func enqueue(_ name: String) {
-                group.addTask { [weak self] in
-                    guard let self, !Task.isCancelled else { return (name, 0) }
-                    let raw = await self.restDelay(node: name, settings: settings) ?? 0
-                    return (name, (raw > 0 && raw <= timeoutLimit) ? raw : 0)
+                    guard let self, !Task.isCancelled else { return (name, 0, "已取消") }
+                    let (ms, error) = await self.probeTwice(
+                        node: name, endpoint: endpoints[name], settings: settings)
+                    return (name, ms, error)
                 }
             }
             for _ in 0..<width {
                 guard let name = iterator.next() else { break }
                 enqueue(name)
             }
-            for await (name, delay) in group {
-                measuredDelays[name] = delay
-                proxies.nodes[name]?.delay = delay
+            for await (name, ms, error) in group {
                 done += 1
                 testProgress = (done, targets.count)
-                if Task.isCancelled { group.cancelAll(); continue }
+                if Task.isCancelled {
+                    group.cancelAll()
+                    continue  // 取消后到达的结果不落盘，已出结果保留
+                }
+                recordDelay(name: name, ms: ms, tcp: tcp, error: error)
                 if let next = iterator.next() { enqueue(next) }
             }
         }
+        if isConnected { await refreshProxies() }
         let okCount = targets.filter { (measuredDelays[$0] ?? 0) > 0 }.count
-        noteTestDiagnostic("测速：REST 共 \(targets.count) 个 width=\(width) 成功 \(okCount) 个 url=\(settings.delayTestURL)")
-    }
-
-    /// 连接态全部测速：扩展内 sweep 并发（上限 10，参照内核准入 interactive=16），
-    /// 主 App 只发启动+轮询读取两类串行消息。旧版并发 8 条 urltest provider
-    /// 消息是全超时首要嫌疑（参照工程亦用扩展内 sweep）。sweep 启动失败时
-    /// 回退串行单节点测速，不假装成功。
-    private func testAllSweep(targets: [String], settings: AppSettings) async {
-        let width = max(1, min(settings.delayConcurrency, 10))
-        let probes: [[String: Any]] = targets.map {
-            ["name": $0, "url": settings.delayTestURL]
-        }
-        let started = await commandJSON(
-            ["cmd": "urltestSweep", "probes": probes, "width": width])
-        guard let started,
-              let sweepID = (started["sweep"] as? NSNumber)?.uint64Value else {
-            let reason = started?["error"] as? String
-                ?? (started == nil ? "启动消息无回包（见命令诊断）" : "回包缺 sweep id")
-            sweepFallbackReason = "sweep 回退串行单节点：\(reason)"
-            suppressTestDiagnostic = true
-            var done = 0
-            for name in targets {
-                if Task.isCancelled { break }
-                _ = await testDelay(node: name, settings: settings)
-                done += 1
-                testProgress = (done, targets.count)
-            }
-            suppressTestDiagnostic = false
-            let okCount = targets.filter { (measuredDelays[$0] ?? 0) > 0 }.count
-            noteTestDiagnostic("测速：\(sweepFallbackReason ?? "") 共 \(targets.count) 个成功 \(okCount) 个")
-            return
-        }
-        sweepFallbackReason = nil
-        let timeoutLimit = max(1, settings.delayTimeoutSeconds) * 1000
-        // 总时限：批数 ×（内核 5 秒 + 余量），防轮询永久挂着
-        let batches = (targets.count + width - 1) / width
-        let deadline = Date().addingTimeInterval(TimeInterval(batches * 8 + 10))
-        var applied = Set<Int>()
-        var lastElapsed: [Int] = []
-        while Date() < deadline {
-            if Task.isCancelled {
-                _ = await sendCommand(["cmd": "urltestSweepStop",
-                                       "sweep": NSNumber(value: sweepID)])
-                break
-            }
-            guard let reading = await commandJSON(
-                    ["cmd": "urltestSweepRead", "sweep": NSNumber(value: sweepID)]),
-                  let delays = reading["delays"] as? [Any] else {
-                try? await Task.sleep(nanoseconds: 300_000_000)
-                continue
-            }
-            lastElapsed = (reading["elapsedMs"] as? [Any] ?? [])
-                .map { ($0 as? NSNumber)?.intValue ?? -1 }
-            for (index, value) in delays.enumerated()
-            where index < targets.count && !applied.contains(index) {
-                guard let raw = (value as? NSNumber)?.intValue else { continue }
-                applied.insert(index)
-                let delay = (raw > 0 && raw <= timeoutLimit) ? raw : 0
-                measuredDelays[targets[index]] = delay
-                proxies.nodes[targets[index]]?.delay = delay
-            }
-            testProgress = (applied.count, targets.count)
-            if reading["done"] as? Bool == true { break }
-            try? await Task.sleep(nanoseconds: 250_000_000)
-        }
-        // 未出结果的按超时记，不留旧值冒充
-        for (index, name) in targets.enumerated() where !applied.contains(index) {
-            measuredDelays[name] = 0
-            proxies.nodes[name]?.delay = 0
-        }
-        let okCount = targets.filter { (measuredDelays[$0] ?? 0) > 0 }.count
-        let sample = targets.prefix(3).enumerated().map { index, name in
-            "\(name)=\(measuredDelays[name] ?? 0)ms/耗时\(index < lastElapsed.count ? lastElapsed[index] : -1)ms"
-        }.joined(separator: "；")
-        noteTestDiagnostic("测速：sweep 共 \(targets.count) 个 width=\(width) 成功 \(okCount) 个 "
-            + "url=\(settings.delayTestURL) 样本[\(sample)]")
+        noteTestDiagnostic("测速：\(tcp ? "TCP" : "内核") 共 \(targets.count) 个 width=\(width) 成功 \(okCount) 个（热身+两次中位）")
     }
 
     /// 把未连接时存下的组内选择下发内核（组/节点不存在则跳过）
@@ -731,15 +714,22 @@ final class TunnelManager: ObservableObject {
 
     private static func tcpConnectDelay(host: String, port: Int,
                                         timeoutSeconds: Int) async -> Int? {
-        guard let nwPort = NWEndpoint.Port(rawValue: UInt16(port)) else { return nil }
+        await tcpConnectDelayDetailed(host: host, port: port,
+                                      timeoutSeconds: timeoutSeconds).0
+    }
+
+    /// TCP 探针带失败原因：超时/被拒/DNS失败
+    private static func tcpConnectDelayDetailed(host: String, port: Int,
+                                                timeoutSeconds: Int) async -> (Int?, String?) {
+        guard let nwPort = NWEndpoint.Port(rawValue: UInt16(port)) else { return (nil, "失败") }
         let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp)
         let start = Date()
-        return await withCheckedContinuation { (continuation: CheckedContinuation<Int?, Never>) in
+        return await withCheckedContinuation { (continuation: CheckedContinuation<(Int?, String?), Never>) in
             let gate = ResumeGate()
             let timeoutWork = DispatchWorkItem {
                 if gate.claim() {
                     connection.cancel()
-                    continuation.resume(returning: nil)
+                    continuation.resume(returning: (nil, "超时"))
                 }
             }
             DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(timeoutSeconds),
@@ -751,12 +741,24 @@ final class TunnelManager: ObservableObject {
                         timeoutWork.cancel()
                         let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
                         connection.cancel()
-                        continuation.resume(returning: ms)
+                        continuation.resume(returning: (ms, nil))
                     }
-                case .failed, .cancelled:
+                case .failed(let error):
                     if gate.claim() {
                         timeoutWork.cancel()
-                        continuation.resume(returning: nil)
+                        let reason: String
+                        switch error {
+                        case .dns: reason = "DNS失败"
+                        case .posix(let code) where code == .ECONNREFUSED: reason = "被拒"
+                        case .posix(let code) where code == .ETIMEDOUT: reason = "超时"
+                        default: reason = classifyFailure(error.debugDescription)
+                        }
+                        continuation.resume(returning: (nil, reason))
+                    }
+                case .cancelled:
+                    if gate.claim() {
+                        timeoutWork.cancel()
+                        continuation.resume(returning: (nil, "超时"))
                     }
                 default:
                     break

@@ -44,7 +44,7 @@ struct AppSettings: Codable, Equatable {
     // 测速
     var delayTestURL: String = "https://www.gstatic.com/generate_204"
     var delayTimeoutSeconds: Int = 5
-    var delayConcurrency: Int = 8
+    var delayConcurrency: Int = 12
     // 订阅自动更新与提醒
     var autoUpdateHours: Int = 0        // 0 = 关；否则间隔小时
     var notifyExpire: Bool = true
@@ -60,6 +60,7 @@ struct AppSettings: Codable, Equatable {
             // 迁移：局域网默认端口 7890 -> 7980；仍是旧默认值的更新，
             // 用户手动改过的其他端口不覆盖
             if decoded.lanPort == 7890 { decoded.lanPort = 7980 }
+            if decoded.delayConcurrency == 8 { decoded.delayConcurrency = 12 }  // 旧默认迁移
             return decoded
         }
         // 迁移旧散键

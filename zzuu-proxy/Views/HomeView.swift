@@ -793,6 +793,7 @@ struct QuickSwitchSheet: View {
                                 NodeRow(name: member,
                                         type: effective.snapshot.nodes[member]?.type,
                                         delay: effective.snapshot.nodes[member]?.delay,
+                                        record: tunnel.delayRecords[member],
                                         selected: group.now == member) {
                                     guard group.isSelectable else { return }
                                     if let profile = store.selected {

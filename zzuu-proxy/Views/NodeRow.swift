@@ -6,10 +6,12 @@ struct NodeRow: View, Equatable {
     let name: String
     let type: String?
     let delay: Int?
+    var record: TunnelManager.DelayRecord? = nil
     let selected: Bool
     var action: (() -> Void)? = nil
     static func == (lhs: NodeRow, rhs: NodeRow) -> Bool {
-        lhs.name == rhs.name && lhs.type == rhs.type && lhs.delay == rhs.delay && lhs.selected == rhs.selected
+        lhs.name == rhs.name && lhs.type == rhs.type && lhs.delay == rhs.delay
+            && lhs.record == rhs.record && lhs.selected == rhs.selected
     }
 
     var body: some View {
@@ -34,6 +36,23 @@ struct NodeRow: View, Equatable {
                     Text("—")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(Theme.secondaryText(scheme))
+                } else if let record {
+                    VStack(alignment: .trailing, spacing: 1) {
+                        if let error = record.error, record.ms <= 0 {
+                            Text(error)
+                                .font(.caption)
+                                .foregroundStyle(record.isStale ? Theme.secondaryText(scheme) : .red)
+                        } else {
+                            Text(verbatim: "\(record.ms) ms\(record.tcp ? " TCP" : "")")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(record.isStale
+                                    ? Theme.secondaryText(scheme)
+                                    : Self.delayColor(record.ms))
+                        }
+                        Text(verbatim: Self.timeText(record.at))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(Theme.secondaryText(scheme).opacity(0.8))
+                    }
                 } else if let delay {
                     Text(verbatim: delay > 0 ? "\(delay) ms" : "超时")
                         .font(.caption.monospacedDigit())
@@ -47,6 +66,12 @@ struct NodeRow: View, Equatable {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+
+    static func timeText(_ at: TimeInterval) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f.string(from: Date(timeIntervalSince1970: at)) + "测"
     }
 
     static func delayColor(_ delay: Int) -> Color {
