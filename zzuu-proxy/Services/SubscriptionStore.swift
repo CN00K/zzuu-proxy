@@ -7,7 +7,30 @@ final class SubscriptionStore: ObservableObject {
     @Published private(set) var manualNodes: [ManualNode] = []
     /// 未连接时选的节点（profileID -> 组名 -> 节点名），连接后下发内核
     @Published private(set) var selections: [String: [String: String]] = [:]
+    /// 最近一次配置校验报告（导入/刷新/连接前/恢复），日志页与节点页共用
+    @Published private(set) var lastValidationReport: ConfigValidationReport? =
+        ConfigValidation.lastReport()
+    /// 本次会话新产生的报告才在节点页弹横幅，旧报告只在日志页查
+    @Published private(set) var validationReportIsFresh = false
     private var localCache: [UUID: (stamp: String, result: LocalProxies.Result)] = [:]
+
+    func noteValidationReport(_ report: ConfigValidationReport) {
+        lastValidationReport = report
+        validationReportIsFresh = true
+        ConfigValidation.saveLast(report)
+    }
+
+    func dismissValidationReport() {
+        validationReportIsFresh = false
+    }
+
+    /// 连接前/热切换校验由 TunnelManager 落盘，这里同步回来弹横幅
+    func refreshValidationReportFromDisk() {
+        guard let disk = ConfigValidation.lastReport(),
+              disk.id != lastValidationReport?.id else { return }
+        lastValidationReport = disk
+        validationReportIsFresh = true
+    }
 
     @Published var selectedID: UUID? {
         didSet { UserDefaults.standard.set(selectedID?.uuidString, forKey: "selectedSubscriptionID") }
@@ -31,7 +54,7 @@ final class SubscriptionStore: ObservableObject {
     /// 不再明文放 Documents（文件共享/备份可见）。保护级别用
     /// completeUntilFirstUserAuthentication：锁屏快捷指令（首次解锁后）
     /// 能读，重启未解锁时读不到也不崩（返回空表）。
-    private static var storageDir: URL {
+    static var storageDir: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory,
                                             in: .userDomainMask)[0]
         let dir = base.appendingPathComponent("zzuu-proxy", isDirectory: true)
@@ -66,7 +89,7 @@ final class SubscriptionStore: ObservableObject {
         }
     }
 
-    private static func protect(_ url: URL) {
+    static func protect(_ url: URL) {
         try? FileManager.default.setAttributes(
             [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
             ofItemAtPath: url.path)
@@ -190,7 +213,8 @@ final class SubscriptionStore: ObservableObject {
     /// Clash 系 UA 才返回 Clash YAML + subscription-userinfo，自家 UA 会拿到
     /// base64 节点列表（那种也能认，见 normalizeSubscriptionContent）。
     @discardableResult
-    func importFromURL(_ urlString: String, preserveSelection: Bool = false) async throws -> Subscription {
+    func importFromURL(_ urlString: String, preserveSelection: Bool = false,
+                       source: String = "订阅导入") async throws -> Subscription {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmed), ["http", "https"].contains(url.scheme ?? ""), url.host != nil else {
             throw StoreError.badURL
@@ -203,13 +227,13 @@ final class SubscriptionStore: ObservableObject {
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw StoreError.downloadFailed((response as? HTTPURLResponse)?.statusCode ?? -1)
         }
-        guard let text = String(data: data, encoding: .utf8),
-              let yaml = Self.normalizeSubscriptionContent(text) else {
+        guard let text = String(data: data, encoding: .utf8) else {
             throw StoreError.notClashConfig
         }
         let info = SubscriptionUserInfo.parse(http.value(forHTTPHeaderField: "subscription-userinfo"))
         let name = Self.contentDispositionName(from: http)
             ?? Self.profileTitle(from: http) ?? url.host ?? "订阅"
+        let yaml = try validatedYAML(from: text, source: source, profileName: name)
         return upsert(Subscription(name: name, urlString: trimmed, configYAML: yaml,
                                    upload: info.upload, download: info.download,
                                    total: info.total, expire: info.expire,
@@ -217,15 +241,48 @@ final class SubscriptionStore: ObservableObject {
     }
 
     func importFromFile(name: String, yaml: String) throws {
-        guard let normalized = Self.normalizeSubscriptionContent(yaml) else {
+        let validated = try validatedYAML(from: yaml, source: "文件导入", profileName: name)
+        upsert(Subscription(name: name, urlString: nil, configYAML: validated, kind: .file))
+    }
+
+    /// 归一化 + 结构化校验：坏节点隔离后存可用部分并留报告；
+    /// 全部不可用时抛错且不触碰已存配置（刷新失败保留旧订阅）。
+    private func validatedYAML(from text: String, source: String,
+                               profileName: String) throws -> String {
+        switch Self.normalizeSubscriptionContent(text) {
+        case .notConfig:
             throw StoreError.notClashConfig
+        case .allLinksInvalid(let linkIssues):
+            var report = ConfigValidationReport(source: source, profileName: profileName)
+            report.totalNodes = linkIssues.count
+            report.isolatedNodes = linkIssues.count
+            report.issues = linkIssues
+            report.fatal = "全部 \(linkIssues.count) 条节点链接都解析不了，没有可用节点"
+            noteValidationReport(report)
+            throw StoreError.allNodesInvalid(report.summary)
+        case .config(let yaml, let linkIssues):
+            let validated = ConfigValidation.validate(
+                yaml, source: source, profileName: profileName)
+            var report = validated.report
+            if !linkIssues.isEmpty {
+                // 链接列表里解析失败/重名改名的条目并入同一份报告，不吞错
+                report.issues = linkIssues + report.issues
+                let failed = linkIssues.filter { $0.level == .isolated }.count
+                report.totalNodes += failed
+                report.isolatedNodes += failed
+            }
+            noteValidationReport(report)
+            guard report.isUsable else {
+                throw StoreError.allNodesInvalid(report.summary)
+            }
+            return validated.yaml
         }
-        upsert(Subscription(name: name, urlString: nil, configYAML: normalized, kind: .file))
     }
 
     func refresh(_ sub: Subscription) async throws {
         guard let urlString = sub.urlString else { return }
-        let updated = try await importFromURL(urlString, preserveSelection: true)
+        let updated = try await importFromURL(urlString, preserveSelection: true,
+                                              source: "订阅刷新")
         // 旧名只是域名（旧版没取到文件名）时采用新名；用户改过的名字保留
         let host = URL(string: urlString)?.host
         if updated.name != sub.name, sub.name != host {
@@ -344,6 +401,64 @@ final class SubscriptionStore: ObservableObject {
         return yaml
     }
 
+    // MARK: - 本地备份/恢复
+
+    /// 组装当前全部数据为备份载荷（含订阅 token/节点密码，敏感）
+    func makeBackupPayload(settings: AppSettings, appearance: String?,
+                           homeCardStyle: String?, proxyMode: String?) -> BackupPayload {
+        var payload = BackupPayload()
+        payload.exportedAt = Date()
+        payload.appVersion = BackupService.appVersionText
+        payload.subscriptions = subscriptions
+        payload.manualNodes = manualNodes
+        payload.settings = settings
+        payload.selectedSubscriptionID = selectedID?.uuidString
+        payload.selections = selections
+        payload.appearance = appearance
+        payload.homeCardStyle = homeCardStyle
+        payload.proxyMode = proxyMode
+        return payload
+    }
+
+    /// 落地已校验的备份：先把现数据存恢复前快照，再原子写订阅/手动
+    /// 节点文件，最后才换内存状态；任一步抛错现有数据保持原样
+    /// （快照在手可回滚）。设置/外观/模式由调用方随后应用。
+    func applyBackup(_ prepared: PreparedBackup, snapshot: BackupPayload) throws {
+        try BackupService.savePreRestoreSnapshot(snapshot)
+        let payload = prepared.payload
+        let subscriptionsData = try JSONEncoder().encode(payload.subscriptions)
+        let manualData = try JSONEncoder().encode(payload.manualNodes)
+        try subscriptionsData.write(
+            to: fileURL("subscriptions.json"),
+            options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        Self.protect(fileURL("subscriptions.json"))
+        try manualData.write(
+            to: fileURL("manual-nodes.json"),
+            options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        Self.protect(fileURL("manual-nodes.json"))
+
+        subscriptions = payload.subscriptions
+        manualNodes = payload.manualNodes
+        selections = payload.selections
+        if let data = try? JSONEncoder().encode(selections) {
+            UserDefaults.standard.set(data, forKey: "nodeSelections")
+        }
+        localCache.removeAll()
+        // 选中项：备份里的选择若仍存在则恢复，否则退到第一个订阅/手动节点
+        let restoredID = payload.selectedSubscriptionID.flatMap(UUID.init(uuidString:))
+        if let restoredID, restoredID == ManualConfig.profileID, !manualNodes.isEmpty {
+            selectedID = restoredID
+        } else if let restoredID, subscriptions.contains(where: { $0.id == restoredID }) {
+            selectedID = restoredID
+        } else {
+            selectedID = subscriptions.first?.id
+                ?? (manualNodes.isEmpty ? nil : ManualConfig.profileID)
+        }
+        if let report = prepared.validationReports.last {
+            noteValidationReport(report)
+        }
+    }
+
     // MARK: - 自动更新与到期提醒
 
     func autoUpdateIfNeeded(settings: AppSettings) async {
@@ -421,36 +536,57 @@ final class SubscriptionStore: ObservableObject {
         yaml.contains("proxies:") || yaml.contains("proxy-providers:") || yaml.contains("proxy-groups:")
     }
 
+    enum NormalizeResult {
+        case config(yaml: String, linkIssues: [ConfigValidationReport.Issue])
+        case allLinksInvalid([ConfigValidationReport.Issue])
+        case notConfig
+    }
+
     /// 订阅内容归一化：Clash YAML 原样；base64 节点列表或明文链接列表
     /// 解码逐行走手动节点解析，拼成 Clash YAML（节点选择组 + MATCH）。
-    /// 两种格式都认，不依赖机场按 UA 分发的运气。
-    static func normalizeSubscriptionContent(_ text: String) -> String? {
-        if looksLikeClashConfig(text) { return text }
+    /// 两种格式都认，不依赖机场按 UA 分发的运气。链接解析失败/重名
+    /// 改名都记入 linkIssues 随校验报告展示，不静默丢弃。
+    static func normalizeSubscriptionContent(_ text: String) -> NormalizeResult {
+        if looksLikeClashConfig(text) { return .config(yaml: text, linkIssues: []) }
         var lines = linkLines(in: text)
         if lines.isEmpty {
             let compact = text.filter { !$0.isWhitespace }
             if let data = base64Data(compact),
                let decoded = String(data: data, encoding: .utf8) {
-                if looksLikeClashConfig(decoded) { return decoded }
+                if looksLikeClashConfig(decoded) {
+                    return .config(yaml: decoded, linkIssues: [])
+                }
                 lines = linkLines(in: decoded)
             }
         }
-        guard !lines.isEmpty else { return nil }
+        guard !lines.isEmpty else { return .notConfig }
         var nodes: [ManualNode] = []
         var usedNames: Set<String> = []
-        for line in lines {
-            guard var node = try? NodeLinkParser.parse(line) else { continue }
+        var linkIssues: [ConfigValidationReport.Issue] = []
+        for (index, line) in lines.enumerated() {
+            var node: ManualNode
+            do {
+                node = try NodeLinkParser.parse(line)
+            } catch {
+                linkIssues.append(.init(
+                    level: .isolated, node: nil, code: "link-parse-failed",
+                    message: "第 \(index + 1) 条节点链接解析失败，已隔离：\(error.localizedDescription)"))
+                continue
+            }
             if usedNames.contains(node.name) {
                 var suffix = 2
                 while usedNames.contains("\(node.name) \(suffix)") { suffix += 1 }
                 let newName = "\(node.name) \(suffix)"
+                linkIssues.append(.init(
+                    level: .warning, node: node.name, code: "link-duplicate-name",
+                    message: "节点「\(node.name)」重名，已改名为「\(newName)」"))
                 node.proxyYAML = replacingName(in: node.proxyYAML, with: newName)
                 node.name = newName
             }
             usedNames.insert(node.name)
             nodes.append(node)
         }
-        guard !nodes.isEmpty else { return nil }
+        guard !nodes.isEmpty else { return .allLinksInvalid(linkIssues) }
         var out: [String] = ["proxies:"]
         out += nodes.map { "  - \($0.proxyYAML)" }
         out.append("proxy-groups:")
@@ -460,7 +596,7 @@ final class SubscriptionStore: ObservableObject {
         out += nodes.map { "      - \"\(escapeYAML($0.name))\"" }
         out.append("rules:")
         out.append("  - MATCH,节点选择")
-        return out.joined(separator: "\n")
+        return .config(yaml: out.joined(separator: "\n"), linkIssues: linkIssues)
     }
 
     private static func linkLines(in text: String) -> [String] {
@@ -529,12 +665,15 @@ final class SubscriptionStore: ObservableObject {
         case badURL
         case downloadFailed(Int)
         case notClashConfig
+        case allNodesInvalid(String)
 
         var errorDescription: String? {
             switch self {
             case .badURL: return "链接格式不对"
             case .downloadFailed(let code): return "订阅下载失败（HTTP \(code)）"
             case .notClashConfig: return "下载到的不是 Clash 配置，确认链接是 Clash 订阅"
+            case .allNodesInvalid(let summary):
+                return "\(summary)。原有配置未被覆盖，详情见日志页最近校验报告"
             }
         }
     }

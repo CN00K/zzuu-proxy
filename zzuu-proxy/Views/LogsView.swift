@@ -7,6 +7,7 @@ struct LogsView: View {
     @State private var logText = ""
     @State private var loading = false
     @State private var copied = false
+    @State private var validationReport: ConfigValidationReport?
 
     var body: some View {
         ScrollView {
@@ -21,6 +22,22 @@ struct LogsView: View {
                             .foregroundStyle(Theme.foreground(scheme))
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .textSelection(.enabled)
+                    }
+                    MonoLabel(text: "Config Validation / 最近配置校验")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if let validationReport {
+                        ValidationReportCard(report: validationReport)
+                        Text(verbatim: "校验时间：\(DateFormatter.localizedString(from: validationReport.at, dateStyle: .medium, timeStyle: .medium))")
+                            .font(.caption)
+                            .foregroundStyle(Theme.secondaryText(scheme))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        PaperCard(radius: 20) {
+                            Text("暂无校验记录。导入/刷新订阅或连接时会自动校验，坏节点隔离与警告会记在这里。")
+                                .font(.footnote)
+                                .foregroundStyle(Theme.secondaryText(scheme))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     }
                     HStack {
                         MonoLabel(text: tunnel.isConnected ? "Kernel / 内核日志" : "Last Failure / 上次记录")
@@ -84,6 +101,8 @@ struct LogsView: View {
         loading = true
         defer { loading = false }
         copied = false
+        validationReport = ConfigValidation.lastReport()
         logText = await tunnel.fetchLogs()
+        validationReport = ConfigValidation.lastReport()
     }
 }

@@ -117,6 +117,14 @@ final class TunnelManager: ObservableObject {
         isStarting = true
         defer { isStarting = false }
         lastError = nil
+        // 连接前结构化校验：坏节点隔离后其余照常连，全部坏才明确失败不启动
+        let validated = ConfigValidation.validate(
+            subscription.configYAML, source: "连接前", profileName: subscription.name)
+        ConfigValidation.saveLast(validated.report)
+        guard validated.report.isUsable else {
+            recordFailure("配置校验失败，未启动：\(validated.report.summary)。详情见日志页最近校验报告")
+            return
+        }
         do {
             let manager = try await ensureManager()
             let port = Int.random(in: 20000..<40000)
@@ -124,10 +132,12 @@ final class TunnelManager: ObservableObject {
             controllerPort = port
             controllerSecret = secret
             let built = ConfigOverride.applyWithDiagnostic(
-                to: subscription.configYAML,
+                to: validated.yaml,
                 options: .init(controllerPort: port, secret: secret, mode: mode, settings: settings))
             let config = built.yaml
-            UserDefaults.standard.set(built.diagnostic, forKey: "lastConfigDiagnostic")
+            UserDefaults.standard.set(
+                "校验：\(validated.report.summary)\n\(built.diagnostic)",
+                forKey: "lastConfigDiagnostic")
             // 记录本次启动实际下发的内核配置（诊断段核对开关是否真进内核，
             // 不是读 UI 当前状态——连接后改开关未重连时两者会不一致）
             let kernelLine = "内核配置（本次启动实际下发）：ipv6=\(settings.ipv6) "
@@ -141,7 +151,7 @@ final class TunnelManager: ObservableObject {
             proto.serverAddress = subscription.name
             proto.providerConfiguration = [
                 "configYAML": config,
-                "fallbackYAML": ConfigOverride.fallbackYAML(from: subscription.configYAML,
+                "fallbackYAML": ConfigOverride.fallbackYAML(from: validated.yaml,
                     options: .init(controllerPort: port, secret: secret, mode: mode, settings: settings)),
                 "controllerPort": port,
                 "secret": secret,
@@ -230,8 +240,16 @@ final class TunnelManager: ObservableObject {
     func reload(subscription: Subscription, settings: AppSettings,
                 selections: [String: String] = [:]) async -> Bool {
         guard isConnected else { return false }
+        // 热切换前同样校验隔离；全坏不下发，保留内核现配置并明确报错
+        let validated = ConfigValidation.validate(
+            subscription.configYAML, source: "热切换", profileName: subscription.name)
+        ConfigValidation.saveLast(validated.report)
+        guard validated.report.isUsable else {
+            lastError = "配置校验失败，未热切换：\(validated.report.summary)。详情见日志页最近校验报告"
+            return false
+        }
         let config = ConfigOverride.apply(
-            to: subscription.configYAML,
+            to: validated.yaml,
             options: .init(controllerPort: controllerPort, secret: controllerSecret, mode: mode, settings: settings))
         guard let root = await commandJSON(["cmd": "reload", "configYAML": config], timeout: 16),
               root["ok"] as? Bool == true else {
@@ -510,6 +528,13 @@ final class TunnelManager: ObservableObject {
         // provider 兜底必须解析 error 字段，回包非 nil 不等于成功（防假成功）
         let root = await commandJSON(["cmd": "select", "group": group, "name": node])
         return root != nil && root?["error"] == nil
+    }
+
+    /// 备份恢复模式：只改本地状态与持久化；连接中由随后的 reload
+    /// 把新模式写进下发配置，不单独发 setMode 避免两条路打架
+    func applyRestoredMode(_ restored: ProxyMode) {
+        mode = restored
+        UserDefaults.standard.set(restored.rawValue, forKey: "proxyMode")
     }
 
     func setMode(_ newMode: ProxyMode) async {
@@ -874,6 +899,7 @@ final class TunnelManager: ObservableObject {
             + "当前 VPN 配置 providerBundleIdentifier：\(providerID)\n"
             + "隧道状态：\(status.rawValue)\n"
             + (UserDefaults.standard.string(forKey: "lastConfigDiagnostic") ?? "覆写层：尚无记录") + "\n"
+            + "最近配置校验：\n\(ConfigValidation.lastReport()?.plainText ?? "尚无校验记录")" + "\n"
             + helloLine + "\n"
             + (lastStatsCommandOutcome ?? "命令 stats：尚无记录") + "\n"
             + (lastCommandOutcome ?? "命令（其他）：尚无记录") + "\n"

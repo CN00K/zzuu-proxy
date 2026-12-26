@@ -51,6 +51,12 @@ struct NodesView: View {
                     .padding(.horizontal, 20)
                     .staggerIn(0)
                 configCards.staggerIn(0.03)
+                if store.validationReportIsFresh, let report = store.lastValidationReport {
+                    ValidationReportCard(report: report, collapsedLimit: 5) {
+                        store.dismissValidationReport()
+                    }
+                    .padding(.horizontal, 20)
+                }
                 if showAdd { addArea.padding(.horizontal, 20) }
                 if let errorText {
                     Text(errorText).font(.footnote).foregroundStyle(.red)
@@ -594,7 +600,9 @@ struct NodesView: View {
         guard tunnel.isConnected, let profile = store.selected else { return }
         let ok = await tunnel.reload(subscription: profile, settings: settingsStore.settings,
                                      selections: store.savedSelections(profileID: profile.id))
-        errorText = ok ? nil : "热切换失败，断开重连后新配置生效"
+        store.refreshValidationReportFromDisk()
+        errorText = ok ? nil
+            : (tunnel.lastError ?? "热切换失败，断开重连后新配置生效")
     }
 
     private func importLink() async {

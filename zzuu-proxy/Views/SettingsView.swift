@@ -23,6 +23,7 @@ struct SettingsView: View {
                     kernelSection
                     delaySection
                     subscriptionSection
+                    backupSection
                     appearanceSection
                     aboutSection
                 }
@@ -233,6 +234,17 @@ struct SettingsView: View {
                         .tint(Theme.controlTint(scheme))
                 }
                 .padding(16)
+            }
+        }
+    }
+
+    // MARK: - 本地备份
+
+    private var backupSection: some View {
+        SettingsSection(label: "Backup / 本地备份") {
+            navRow(icon: "externaldrive", title: "备份与恢复",
+                   subtitle: "导出/导入备份文件（含订阅与设置）") {
+                BackupView()
             }
         }
     }

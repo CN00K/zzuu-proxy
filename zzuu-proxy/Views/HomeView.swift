@@ -675,6 +675,9 @@ struct HomeView: View {
         do {
             try await store.refresh(profile)
             var note = "已更新 \(DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .short))"
+            if let report = store.lastValidationReport, report.isolatedNodes > 0 {
+                note += "，隔离 \(report.isolatedNodes) 个坏节点（详情见节点页/日志）"
+            }
             if tunnel.isConnected, let updated = store.selected {
                 let ok = await tunnel.reload(subscription: updated, settings: settingsStore.settings,
                                              selections: store.savedSelections(profileID: updated.id))
