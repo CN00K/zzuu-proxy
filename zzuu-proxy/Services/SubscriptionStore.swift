@@ -54,7 +54,7 @@ final class SubscriptionStore: ObservableObject {
     /// 不再明文放 Documents（文件共享/备份可见）。保护级别用
     /// completeUntilFirstUserAuthentication：锁屏快捷指令（首次解锁后）
     /// 能读，重启未解锁时读不到也不崩（返回空表）。
-    static var storageDir: URL {
+    nonisolated static var storageDir: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory,
                                             in: .userDomainMask)[0]
         let dir = base.appendingPathComponent("zzuu-proxy", isDirectory: true)
@@ -89,7 +89,7 @@ final class SubscriptionStore: ObservableObject {
         }
     }
 
-    static func protect(_ url: URL) {
+    nonisolated static func protect(_ url: URL) {
         try? FileManager.default.setAttributes(
             [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
             ofItemAtPath: url.path)
